@@ -89,7 +89,7 @@ media-state)
 media-btn-prev)
     st="$(pc status)"
     case "$st" in
-        Playing|Paused) echo "󰒮" ;;
+        Playing|Paused) echo " 󰒮 " ;;
         *) exit 0 ;;
     esac
     ;;
@@ -97,8 +97,8 @@ media-btn-prev)
 media-btn-play-pause)
     st="$(pc status)"
     case "$st" in
-        Playing) echo "󰏤" ;;
-        Paused)  echo "󰐊" ;;
+        Playing) echo " 󰏤 " ;;
+        Paused)  echo " 󰐊 " ;;
         *) exit 0 ;;
     esac
     ;;
@@ -106,7 +106,7 @@ media-btn-play-pause)
 media-btn-next)
     st="$(pc status)"
     case "$st" in
-        Playing|Paused) echo "󰒭" ;;
+        Playing|Paused) echo " 󰒭 " ;;
         *) exit 0 ;;
     esac
     ;;
