@@ -50,8 +50,11 @@ greeting)
 
 profile)
     p=""
-    if have powerprofilesctl; then p="$(powerprofilesctl get 2>/dev/null)"; fi
-    [ -z "$p" ] && [ -r /sys/firmware/acpi/platform_profile ] && p="$(cat /sys/firmware/acpi/platform_profile 2>/dev/null)"
+    if [ -r /sys/firmware/acpi/platform_profile ]; then
+        p="$(cat /sys/firmware/acpi/platform_profile 2>/dev/null)"
+    elif have powerprofilesctl; then
+        p="$(powerprofilesctl get 2>/dev/null)"
+    fi
     [ -z "$p" ] && [ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && p="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
     printf 'Profile: %s\n' "${p:-unknown}"
     ;;
