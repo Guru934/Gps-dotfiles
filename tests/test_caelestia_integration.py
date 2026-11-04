@@ -109,8 +109,8 @@ class CaelestiaIntegrationTests(unittest.TestCase):
         self.assertIn('"SUPER + SHIFT + V"', module)
         self.assertIn('"SUPER + D"', module)
         self.assertIn('"SUPER + N"', module)
-        self.assertIn('"SUPER + L"', module)  # remove Caelestia's unverified lock binding
-        self.assertNotIn('"SUPER + L", hl.dsp.exec_cmd', module)
+        self.assertIn('"SUPER + L"', module)  # unbind Caelestia's unverified lock binding
+        self.assertIn('"SUPER + L", hl.dsp.exec_cmd', module)  # rebind to verified GPS lock wrapper
         self.assertIn("hl.unbind(key)", module)
         for conflicting_key in (
             "SUPER + Q", "SUPER + M", "SUPER + W",

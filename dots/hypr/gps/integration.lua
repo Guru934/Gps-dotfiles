@@ -60,6 +60,7 @@ local gps_binds = {
     { "SUPER + SHIFT + V", hl.dsp.window.float() },
     { "SUPER + D", hl.dsp.exec_cmd(ipc_command("shell dashboard toggle")) },
     { "SUPER + N", hl.dsp.exec_cmd(ipc_command("shell notifcenter toggle")) },
+    { "SUPER + L", hl.dsp.exec_cmd(shell_quote(root .. "/scripts/gps-lock")) },
 }
 
 for _, binding in ipairs(gps_binds) do

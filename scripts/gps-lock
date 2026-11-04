@@ -94,6 +94,22 @@ if [ -x "$BG_ROTATOR" ]; then
     "$BG_ROTATOR" >/dev/null 2>&1 || true
 fi
 
+# 4d. Resolve the lock-screen profile picture (round avatar beside the name).
+# gps-lock-avatar writes ~/.config/hypr/lock-avatar.conf ($avatar = <path>) and
+# makes sure the fallback images exist. It never blocks the lock: if it is
+# missing or fails, an empty conf is created so hyprlock's `source` line is
+# still valid and the built-in default path in hyprlock.conf is used.
+AVATAR_TOOL="${SCRIPT_DIR}/gps-lock-avatar"
+LOCK_AVATAR_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/lock-avatar.conf"
+if [ -f "$AVATAR_TOOL" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$AVATAR_TOOL" >/dev/null 2>&1 || true
+fi
+if [ ! -f "$LOCK_AVATAR_CONF" ]; then
+    mkdir -p "$(dirname "$LOCK_AVATAR_CONF")" 2>/dev/null || true
+    printf '%s\n' '# fallback: gps-lock-avatar did not run; hyprlock.conf default is used' \
+        > "$LOCK_AVATAR_CONF" 2>/dev/null || true
+fi
+
 # 5. Keep an owner-readable diagnostic log and report failures while the
 # session is still unlocked. A successful hyprlock remains in the foreground
 # until the user authenticates and exits.
