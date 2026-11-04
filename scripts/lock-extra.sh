@@ -86,6 +86,31 @@ media-state)
     esac
     ;;
 
+media-btn-prev)
+    st="$(pc status)"
+    case "$st" in
+        Playing|Paused) echo "󰒮" ;;
+        *) exit 0 ;;
+    esac
+    ;;
+
+media-btn-play-pause)
+    st="$(pc status)"
+    case "$st" in
+        Playing) echo "󰏤" ;;
+        Paused)  echo "󰐊" ;;
+        *) exit 0 ;;
+    esac
+    ;;
+
+media-btn-next)
+    st="$(pc status)"
+    case "$st" in
+        Playing|Paused) echo "󰒭" ;;
+        *) exit 0 ;;
+    esac
+    ;;
+
 media-player)
     have playerctl || { echo "playerctl not installed"; exit 0; }
     name="$(pc metadata --format '{{playerName}}')"
@@ -142,7 +167,7 @@ media-art)
     ;;
 
 *)
-    echo "usage: $(basename "$0") greeting|profile|volume|media-state|media-player|media-bar|media-pos|media-len|media-art" >&2
+    echo "usage: $(basename "$0") greeting|profile|volume|media-state|media-player|media-bar|media-pos|media-len|media-art|media-btn-prev|media-btn-play-pause|media-btn-next" >&2
     ;;
 esac
 exit 0
