@@ -4,7 +4,7 @@
 Listens on the system D-Bus for:
 - UDisks2: USB and removable storage connect / disconnect
 - BlueZ: Bluetooth device connect / disconnect
-- NetworkManager: Wi-Fi connect / disconnect
+- NetworkManager: Wi-Fi events and the shared active transport snapshot
 
 Outputs one JSON line per event to stdout for Quickshell consumption:
   {"type": "usb", "action": "connected", "name": "SanDisk 3.2Gen1"}
@@ -16,15 +16,286 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import fcntl
+import hashlib
 import json
 import os
+from pathlib import Path
 import signal
+import socket
 import sys
 from typing import Any, Dict, Optional
 
 # Ensure line-buffered stdout
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
+
+
+NM = "org.freedesktop.NetworkManager"
+NM_PATH = "/org/freedesktop/NetworkManager"
+NM_ACTIVE = NM + ".Connection.Active"
+NM_DEVICE = NM + ".Device"
+NM_PROPERTIES = {
+    NM: {"ActiveConnections", "PrimaryConnection", "State", "Connectivity", "WirelessEnabled"},
+    NM_ACTIVE: {"State", "Id", "Devices", "Default", "Default6"},
+    NM_DEVICE: {"Interface"},
+}
+
+
+def is_android_tether(interface: str, driver: str, sysfs: Path) -> bool:
+    if driver not in {"rndis_host", "cdc_ncm", "cdc_ether"}:
+        return False
+    if not interface or interface in {".", ".."} or "/" in interface:
+        return False
+    try:
+        usb_interface = (sysfs / interface / "device").resolve(strict=True)
+        if (usb_interface / "subsystem").resolve().name != "usb":
+            return False
+        # ADB's USB class/subclass/protocol identifies an Android gadget.
+        # The driver alone also matches generic docks and USB adapters.
+        for descriptor in usb_interface.parent.glob("*/bInterfaceClass"):
+            if descriptor.read_text().strip() != "ff":
+                continue
+            companion = descriptor.parent
+            if ((companion / "bInterfaceSubClass").read_text().strip() == "42"
+                    and (companion / "bInterfaceProtocol").read_text().strip() == "01"):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def read_network_state(get_properties, sysfs: Path = Path("/sys/class/net")) -> dict:
+    manager = get_properties(NM_PATH, NM)
+    primary = manager["PrimaryConnection"]
+    links = []
+    transports = {"802-11-wireless": "wifi", "802-3-ethernet": "ethernet"}
+    for path in manager["ActiveConnections"]:
+        active = get_properties(path, NM_ACTIVE)
+        transport = transports.get(active["Type"])
+        if active["State"] != 2 or not transport:
+            continue
+        for device_path in active["Devices"]:
+            device = get_properties(device_path, NM_DEVICE)
+            interface = str(device["Interface"])
+            kind = transport
+            if transport == "ethernet" and is_android_tether(interface, device.get("Driver", ""), sysfs):
+                kind = "usb"
+            link = {"type": kind, "name": str(active["Id"]), "interface": interface}
+            # NM's primary can be a VPN or another virtual device. In that
+            # case prefer the physical connection owning a default route.
+            priority = (path != primary, not active.get("Default"), not active.get("Default6"), interface)
+            links.append((priority, link))
+
+    connectivity = {1: "none", 2: "portal", 3: "limited", 4: "full"}
+    return {
+        "available": bool(links) or manager["State"] in (10, 20, 50, 60, 70),
+        "disconnected": not links and manager["State"] in (10, 20),
+        "connectivity": connectivity.get(manager.get("Connectivity"), "unknown"),
+        "wifiEnabled": bool(manager["WirelessEnabled"]),
+        "connections": [link for _, link in sorted(links, key=lambda entry: entry[0])],
+    }
+
+
+def publisher_path(parent_pid: int) -> Path | None:
+    path = os.environ.get("GPS_NETWORK_SOCKET")
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    session = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if (not path or not os.path.isabs(runtime) or not session
+            or os.environ.get("GPS_DEVICE_WATCHER_PARENT_PID") != str(parent_pid)):
+        return None
+    digest = hashlib.md5(session.encode(), usedforsecurity=False).hexdigest()
+    expected = Path(runtime) / f"gps-net-{digest}.sock"
+    return expected if path == str(expected) else None
+
+
+class NetworkPublisher:
+    """A live stream has no stale snapshot once its owning watcher exits."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.clients = set()
+        self.message = b"{}\n"
+        self.lock = os.open(path.with_suffix(".lock"),
+                            os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if path.is_socket() and not path.is_symlink():
+                path.unlink()
+            self.server.bind(str(path))
+            self.identity = path.lstat()
+            self.server.listen(8)
+            self.server.setblocking(False)
+        except OSError:
+            self.close()
+            raise
+
+    def accept(self):
+        try:
+            client, _ = self.server.accept()
+        except BlockingIOError:
+            return
+        client.setblocking(False)
+        # Remove disconnected readers before admitting a reconnect.
+        for existing in tuple(self.clients):
+            try:
+                existing.recv(1, socket.MSG_PEEK)
+            except BlockingIOError:
+                continue
+            except OSError:
+                pass
+            self.drop(existing)
+        if len(self.clients) >= 8:
+            client.close()
+            return
+        self.clients.add(client)
+        self.send(client)
+
+    def drop(self, client):
+        self.clients.discard(client)
+        client.close()
+
+    def send(self, client):
+        try:
+            if client.send(self.message) == len(self.message):
+                return
+        except OSError:
+            pass
+        # A slow reader reconnects for the current snapshot.
+        self.drop(client)
+
+    def publish(self, state):
+        message = (json.dumps(state) + "\n").encode()
+        if self.message != message:
+            self.message = message
+            for client in tuple(self.clients):
+                self.send(client)
+
+    def close(self):
+        if self.lock is None:
+            return
+        try:
+            for client in tuple(self.clients):
+                self.drop(client)
+            self.server.close()
+            try:
+                current = self.path.lstat()
+                owned = getattr(self, "identity", None)
+                if owned and (current.st_dev, current.st_ino) == (owned.st_dev, owned.st_ino):
+                    self.path.unlink()
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(self.lock)
+            self.lock = None
+
+
+class NetworkMonitor:
+    """Coalesce signals and fetch each property batch without blocking GLib."""
+
+    def __init__(self, bus, glib, publish):
+        self.bus = bus
+        self.glib = glib
+        self.publish = publish
+        self.serial = 0
+        self.pending = 0
+        self.reading = False
+        self.dirty = False
+
+    def queue(self):
+        if self.reading:
+            self.dirty = True
+        elif not self.pending:
+            self.pending = self.glib.timeout_add(100, self.refresh)
+
+    def owner_changed(self, _name, _old_owner, new_owner):
+        self.serial += 1
+        self.reading = self.dirty = False
+        if self.pending:
+            self.glib.source_remove(self.pending)
+            self.pending = 0
+        self.publish({})
+        if new_owner:
+            self.queue()
+
+    def refresh(self, retry=False):
+        self.pending = 0
+        self.reading = True
+        self.serial += 1
+        serial = self.serial
+        properties = {}
+        dbus_path = "/org/freedesktop/DBus"
+        dbus_name = "org.freedesktop.DBus"
+
+        def finish(state, error=None):
+            if serial != self.serial or not self.reading:
+                return
+            self.reading = False
+            self.publish(state)
+            if self.dirty:
+                self.dirty = False
+                self.queue()
+            elif error and not retry:
+                self.pending = self.glib.timeout_add(250, self.refresh, True)
+
+        def fail(error):
+            name = getattr(error, "get_dbus_name", lambda: None)()
+            finish({}, name not in {"org.freedesktop.DBus.Error.NameHasNoOwner",
+                                    "org.freedesktop.DBus.Error.ServiceUnknown"})
+
+        def call(destination, path, interface, method, args, done):
+            def reply(value):
+                if serial == self.serial and self.reading:
+                    done(value)
+            self.bus.call_async(destination, path, interface, method, "s", args, reply, fail,
+                                timeout=0.35)
+
+        def get_batch(owner, keys, done):
+            waiting = set(keys)
+            if not waiting:
+                done()
+                return
+
+            def received(key, value):
+                properties[key] = value
+                waiting.remove(key)
+                if not waiting:
+                    done()
+
+            for key in keys:
+                path, interface = key
+                call(owner, path, "org.freedesktop.DBus.Properties", "GetAll", (interface,),
+                     lambda value, key=key: received(key, value))
+
+        def read_owner(owner):
+            manager = (NM_PATH, NM)
+
+            def manager_ready():
+                keys = list(dict.fromkeys((path, NM_ACTIVE)
+                                          for path in properties[manager].get("ActiveConnections", ())))
+                get_batch(owner, keys, lambda: connections_ready(keys))
+
+            def connections_ready(keys):
+                devices = dict.fromkeys(
+                    (device, NM_DEVICE) for key in keys
+                    if properties[key].get("State") == 2
+                    and properties[key].get("Type") in {"802-11-wireless", "802-3-ethernet"}
+                    for device in properties[key].get("Devices", ()))
+                get_batch(owner, devices, complete)
+
+            def complete():
+                try:
+                    state = read_network_state(lambda path, interface: properties[path, interface])
+                except (KeyError, TypeError, ValueError):
+                    finish({}, True)
+                else:
+                    finish(state)
+
+            get_batch(owner, [manager], manager_ready)
+
+        call(dbus_name, dbus_path, dbus_name, "GetNameOwner", (NM,), read_owner)
+        return self.glib.SOURCE_REMOVE
 
 
 def emit_event(event_type: str, action: str, name: str, extra: Optional[Dict[str, Any]] = None) -> None:
@@ -39,8 +310,9 @@ def emit_event(event_type: str, action: str, name: str, extra: Optional[Dict[str
 
 
 class DeviceWatcher:
-    def __init__(self, bus: Any = None):
+    def __init__(self, bus: Any = None, refresh_network=lambda: None):
         self.bus = bus
+        self.refresh_network = refresh_network
         self.known_drives: Dict[str, str] = {}
         self.known_bt: Dict[str, str] = {}
         self.active_wifi: str = ""
@@ -97,7 +369,9 @@ class DeviceWatcher:
         emit_event("bluetooth", action, name, {"path": path_str})
 
     def handle_nm_properties(self, interface: str, changed: Dict[str, Any], invalidated: list[str], path: str) -> None:
-        if interface == "org.freedesktop.NetworkManager.Connection.Active":
+        if NM_PROPERTIES.get(interface, set()).intersection((*changed, *invalidated)):
+            self.refresh_network()
+        if interface == NM_ACTIVE:
             if "State" in changed:
                 state = int(changed["State"])
                 conn_type = str(changed.get("Type", ""))
@@ -143,7 +417,7 @@ def setup_dbus_listeners(watcher: DeviceWatcher, bus: Any) -> None:
         watcher.handle_nm_properties,
         signal_name="PropertiesChanged",
         dbus_interface="org.freedesktop.DBus.Properties",
-        bus_name="org.freedesktop.NetworkManager",
+        bus_name=NM,
         path_keyword="path",
     )
 
@@ -201,7 +475,31 @@ def main() -> int:
         print("Connected to D-Bus successfully.")
         return 0
 
-    watcher = DeviceWatcher(bus)
+    publisher = monitor = listener = None
+    path = publisher_path(parent_pid)
+    if path is not None:
+        try:
+            publisher = NetworkPublisher(path)
+        except OSError as error:
+            print(f"GPS Device Watcher: Cannot open network socket: {error}", file=sys.stderr)
+    if publisher:
+        def accept_client(_fd, _condition):
+            publisher.accept()
+            return GLib.SOURCE_CONTINUE
+
+        listener = GLib.io_add_watch(publisher.server.fileno(), GLib.PRIORITY_DEFAULT,
+                                     GLib.IO_IN, accept_client)
+        monitor = NetworkMonitor(bus, GLib, publisher.publish)
+        bus.add_signal_receiver(
+            monitor.owner_changed,
+            signal_name="NameOwnerChanged",
+            dbus_interface="org.freedesktop.DBus",
+            bus_name="org.freedesktop.DBus",
+            arg0=NM,
+        )
+        monitor.queue()
+
+    watcher = DeviceWatcher(bus, monitor.queue if monitor else lambda: None)
     setup_dbus_listeners(watcher, bus)
 
     loop = GLib.MainLoop()
@@ -229,9 +527,15 @@ def main() -> int:
 
     # Handle reparenting before signal registration and retain the timer as a
     # fallback if the kernel notification is unavailable.
-    if check_parent_alive():
-        GLib.timeout_add(2500, check_parent_alive)
-        loop.run()
+    try:
+        if check_parent_alive():
+            GLib.timeout_add(2500, check_parent_alive)
+            loop.run()
+    finally:
+        if listener is not None:
+            GLib.source_remove(listener)
+        if publisher:
+            publisher.close()
 
     return 0
 

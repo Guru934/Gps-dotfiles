@@ -8,7 +8,6 @@ import Quickshell.Bluetooth
 import Quickshell.Services.UPower
 import qs.config
 import qs.components.dashboard
-import "../WifiStatus.js" as WifiStatus
 import "../BluetoothStatus.js" as BluetoothStatus
 
 // Home tab: live system overview, quick controls, now playing and clock.
@@ -154,15 +153,9 @@ Item {
         tickMs: root.hub ? root.hub.telemetryTickMs : 1000
     }
 
-    readonly property var wifiStatus: WifiStatus.resolve(
-        Networking.backend !== NetworkBackendType.None,
-        Networking.devices ? Networking.devices.values : [],
-        Networking.wifiEnabled,
-        DeviceType.Wifi
-    )
-    readonly property var wifiNet: root.wifiStatus.connected
-        ? root.wifiStatus
-        : null
+    readonly property var wifiStatus: root.hub ? root.hub.wifiStatus : ({})
+    readonly property bool preferredWired: NetworkStatus.preferred !== null
+        && NetworkStatus.preferred.type !== "wifi"
     readonly property var btAdapter: Bluetooth.defaultAdapter
     readonly property var btStatus: BluetoothStatus.resolve(root.btAdapter)
     readonly property var btDevice: root.btAdapter && root.btAdapter.devices
@@ -552,30 +545,35 @@ Item {
 
                 QuickToggleCard {
                     Layout.fillWidth: true
-                    icon: root.wifiStatus.connected
+                    icon: root.preferredWired ? NetworkStatus.icon : root.wifiStatus.connected
                         ? "wifi"
                         : (root.wifiStatus.available && root.wifiStatus.enabled ? "wifi_find" : "wifi_off")
-                    title: root.wifiStatus.connected
+                    title: root.preferredWired ? NetworkStatus.title : root.wifiStatus.connected
                         ? root.wifiStatus.ssid
                         : (!root.wifiStatus.available
                             ? "Wi-Fi unavailable"
                             : (root.wifiStatus.enabled ? "No network" : "Wi-Fi"))
                     subtitle: {
+                        if (root.preferredWired) {
+                            const radio = !root.wifiStatus.available ? "Wi-Fi unavailable"
+                                : (root.wifiStatus.enabled ? "Wi-Fi on" : "Wi-Fi off")
+                            return "connected · " + radio
+                        }
                         if (!root.wifiStatus.available) return "unavailable"
-                        if (root.wifiNet !== null) {
-                            const strength = Math.round((root.wifiNet.signalStrength || 0) * 100)
+                        if (root.wifiStatus.connected) {
+                            const strength = Math.round((root.wifiStatus.signalStrength || 0) * 100)
                             return strength > 0 ? "connected \u00b7 " + strength + "%" : "connected"
                         }
                         return root.wifiStatus.enabled ? "not connected" : "radio disabled"
                     }
                     accent: Theme.accentPrimary
-                    dotColor: root.wifiStatus.connected
+                    dotColor: root.preferredWired || root.wifiStatus.connected
                         ? Theme.accentPrimary
                         : (root.wifiStatus.available && root.wifiStatus.enabled
                             ? Theme.accentTertiary
                             : Theme.textDim)
-                    interactive: root.wifiStatus.available
-                    dimmed: !root.wifiStatus.available
+                    interactive: root.wifiStatus.available === true
+                    dimmed: !root.preferredWired && !root.wifiStatus.available
                     onActivated: {
                         if (root.wifiStatus.available) {
                             Networking.wifiEnabled = !Networking.wifiEnabled

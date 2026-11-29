@@ -2,6 +2,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.UPower
 import Quickshell.Services.Pipewire
+import Quickshell.Services.Mpris
 import QtQuick
 import Quickshell.Wayland
 import Quickshell.Networking
@@ -83,15 +84,15 @@ Scope {
         Networking.backend !== NetworkBackendType.None,
         Networking.devices ? Networking.devices.values : [],
         Networking.wifiEnabled,
-        DeviceType.Wifi
+        DeviceType.Wifi,
+        NetworkStatus.wifi ? NetworkStatus.wifi.interface : ""
     )
     readonly property bool wifiStatusAvailable: root.wifiStatus.available
     readonly property bool wifiEnabled: root.wifiStatus.available && root.wifiStatus.enabled
     readonly property bool wifiConnected: root.wifiStatus.connected
     property bool wifiScanning: false
-    readonly property string netType: root.wifiStatus.connected ? "wifi" : "disconnected"
     readonly property string netName: root.wifiStatus.ssid
-    readonly property string netDevice: root.wifiStatus.device || "wlan0"
+    readonly property string netDevice: root.wifiStatus.device
     property var wifiNetworks: []
     // Wi-Fi operation feedback (never holds passwords)
     property string wifiError: !root.wifiStatusAvailable
@@ -808,8 +809,9 @@ Scope {
             return false
         }
         if (root.wifiPending === "disconnect") {
-            if (root.netType === "disconnected") {
+            if (!root.wifiStatus.connectedDevices.includes(root.wifiPendingTarget)) {
                 root.wifiPending = ""
+                root.wifiPendingTarget = ""
                 root.wifiError = ""
                 root.wifiNotice = "Disconnected."
                 wifiVerifyTimer.stop()
@@ -876,9 +878,11 @@ Scope {
             root.wifiError = "A Wi-Fi operation is already running."
             return
         }
+        if (!root.netDevice) return
         root.wifiError = ""
         root.wifiNotice = "Disconnecting…"
         root.wifiPending = "disconnect"
+        root.wifiPendingTarget = root.netDevice
         wifiCmdProc.command = ["nmcli", "device", "disconnect", root.netDevice]
         wifiCmdProc.running = true
     }

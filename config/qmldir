@@ -4,3 +4,4 @@ singleton Brightness 1.0 Brightness.qml
 singleton HubProvider 1.0 HubProvider.qml
 singleton MediaNowPlaying 1.0 MediaNowPlaying.qml
 singleton MediaLyrics 1.0 MediaLyrics.qml
+singleton NetworkStatus 1.0 NetworkStatus.qml

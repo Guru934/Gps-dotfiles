@@ -27,9 +27,8 @@ PanelWindow {
     screen: targetScreen
     anchors { top: true; left: true }
     margins {
-        // Rail is 54 wide; dock with an 8px gap. Clamp vertically so the
-        // popup never leaves the screen even if the anchor is at an edge.
-        left: 62
+        // Dock next to the scaled rail and keep the popup on-screen.
+        left: Theme.sidebarRailWidth + Theme.spacingSm
         top: {
             const h = root.height > 0 ? root.height : 400
             const sh = root.targetScreen ? root.targetScreen.height : 900
@@ -121,6 +120,18 @@ PanelWindow {
 
             Text {
                 width: parent.width
+                visible: NetworkStatus.wired.length > 0
+                text: NetworkStatus.wired.map(link => NetworkStatus.describe(link)).join("\n")
+                color: Theme.textMain
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fontSizeCaption
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+
+            Text {
+                width: parent.width
                 text: {
                     if (!root.hub || !root.hub.wifiStatusAvailable) return "Unavailable"
                     if (root.hub.wifiConnected) return "Connected: " + root.hub.netName
@@ -200,7 +211,7 @@ PanelWindow {
             ListView {
                 id: netList
                 width: parent.width
-                height: netList.visible ? Math.min(208, netList.contentHeight) : 0
+                height: netList.visible ? Math.min(NetworkStatus.wired.length > 0 ? 170 : 208, netList.contentHeight) : 0
                 spacing: 6
                 clip: true
                 visible: root.networks.length > 0
@@ -209,7 +220,7 @@ PanelWindow {
                     id: networkRow
                     required property var modelData
                     readonly property bool activeNetwork: root.hub
-                        && root.hub.netType === "wifi"
+                        && root.hub.wifiConnected
                         && root.hub.netName === modelData.ssid
                     width: netList.width
                     height: 46

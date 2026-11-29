@@ -91,6 +91,15 @@ simStatus = wifiStatus.resolve(true, [wifiDevice], simWifiEnabled, 1);
 assert.equal(simStatus.connected, true);
 assert.equal(simStatus.ssid, "Cafe");
 
+// A disconnected adapter must not hide a connected adapter. Prefer the
+// primary Wi-Fi adapter when more than one is active.
+const spare = { type: 1, name: "spare", networks: { values: [] } };
+const second = { type: 1, name: "second", networks: { values: [{ connected: true, name: "Guest", signalStrength: 0.4 }] } };
+assert.equal(wifiStatus.resolve(true, [spare, wifiDevice], true, 1).device, "wlan0");
+const preferredWifi = wifiStatus.resolve(true, [wifiDevice, second], true, 1, "second");
+assert.equal(preferredWifi.ssid, "Guest");
+assert.deepEqual(Array.from(preferredWifi.connectedDevices), ["wlan0", "second"]);
+
 const shell = read("shell.qml");
 const rail = read("components/LeftRail.qml");
 const popup = read("components/WifiPopup.qml");
@@ -112,7 +121,9 @@ assert.match(shell, /wifiCmdProc\.command = \["nmcli", "device", "disconnect", r
 assert.match(shell, /root\.wifiStatusAvailable\)\s*return false/);
 
 // LeftRail Wi-Fi contract
-assert.match(rail, /root\.hub\.wifiConnected/);
+assert.match(rail, /NetworkStatus\.preferred/);
+assert.match(rail, /wifi\.signalStrength/);
+assert.match(rail, /openPopup\("wifi",/);
 assert.doesNotMatch(rail, /wifi_line|wifi_radio|nmcli/);
 
 // WifiPopup contract
@@ -122,10 +133,11 @@ assert.match(popup, /root\.hub\.connectWifi\(modelData\.ssid, modelData\.secured
 assert.doesNotMatch(popup, /modelData\.active/);
 
 // HomeTab Wi-Fi contract (interactive guarded)
-assert.match(home, /WifiStatus\.resolve\(/);
+assert.match(home, /root\.hub\.wifiStatus/);
+assert.match(home, /NetworkStatus\.preferred/);
 assert.match(home, /Networking\.wifiEnabled/);
 assert.match(home, /interactive:\s*root\.wifiStatus\.available/);
-assert.match(home, /dimmed:\s*!root\.wifiStatus\.available/);
+assert.match(home, /dimmed:\s*!root\.preferredWired && !root\.wifiStatus\.available/);
 assert.match(home, /if\s*\(root\.wifiStatus\.available\)\s*\{\s*Networking\.wifiEnabled = !Networking\.wifiEnabled/);
 
 // Settings Hub Wi-Fi contract

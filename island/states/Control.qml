@@ -85,8 +85,8 @@ Item {
     }
 
     property bool hasNmcli: false
-    property bool wifiEnabled: false
-    property string wifiSsid: ""
+    property bool fallbackWifiEnabled: false
+    readonly property bool wifiEnabled: NetworkStatus.radioKnown ? NetworkStatus.wifiEnabled : fallbackWifiEnabled
 
     readonly property var btAdapter: Bluetooth.defaultAdapter
     readonly property var btStatus: BluetoothStatus.resolve(st.btAdapter)
@@ -298,8 +298,7 @@ Item {
             "timeout", "3s", "sh", "-c",
             "export LC_ALL=C.UTF-8; " +
             "command -v nmcli >/dev/null 2>&1 && echo 'has_nmcli=1' || echo 'has_nmcli=0'; " +
-            "echo \"wifi_radio=$(nmcli radio wifi 2>/dev/null)\"; " +
-            "echo \"wifi_ssid=$(nmcli -t -f TYPE,STATE,CONNECTION dev 2>/dev/null | awk -F: '$1==\"wifi\" && $2==\"connected\"{sub(/^[^:]*:[^:]*:/,\"\"); print; exit}')\"; " +
+            "if [ \"$1\" = 1 ]; then echo \"wifi_radio=$(nmcli radio wifi 2>/dev/null)\"; fi; " +
             "echo \"bt_dev=$(bluetoothctl devices Connected 2>/dev/null | head -n1 | cut -d' ' -f3-)\"; " +
             "command -v hyprsunset >/dev/null 2>&1 && echo 'has_sunset=1' || echo 'has_sunset=0'; " +
             "pgrep -x hyprsunset >/dev/null 2>&1 && echo 'sunset_run=1' || echo 'sunset_run=0'; " +
@@ -318,7 +317,8 @@ Item {
             "command -v wlogout >/dev/null 2>&1 && echo 'has_wlogout=1' || echo 'has_wlogout=0'; " +
             "command -v systemctl >/dev/null 2>&1 && echo 'has_systemctl=1' || echo 'has_systemctl=0'; " +
             "if [ -f \"${XDG_RUNTIME_DIR:-/tmp}/gps/record-state.json\" ]; then grep -q '\"recording\": *true' \"${XDG_RUNTIME_DIR:-/tmp}/gps/record-state.json\" && echo 'is_recording=1' || echo 'is_recording=0'; else echo 'is_recording=0'; fi; " +
-            "if command -v gps-lock >/dev/null 2>&1 || { [ -n \"$GPS_ROOT\" ] && [ -x \"$GPS_ROOT/scripts/gps-lock\" ]; } || command -v hyprlock >/dev/null 2>&1 || command -v loginctl >/dev/null 2>&1; then echo 'has_locker=1'; else echo 'has_locker=0'; fi"
+            "if command -v gps-lock >/dev/null 2>&1 || { [ -n \"$GPS_ROOT\" ] && [ -x \"$GPS_ROOT/scripts/gps-lock\" ]; } || command -v hyprlock >/dev/null 2>&1 || command -v loginctl >/dev/null 2>&1; then echo 'has_locker=1'; else echo 'has_locker=0'; fi",
+            "sh", NetworkStatus.radioKnown ? "0" : "1"
         ]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -328,8 +328,7 @@ Item {
                     if (idx > 0) map[line.slice(0, idx).trim()] = line.slice(idx + 1).trim()
                 }
                 st.hasNmcli = map.has_nmcli === "1"
-                st.wifiEnabled = map.wifi_radio === "enabled"
-                st.wifiSsid = map.wifi_ssid || ""
+                if (map.wifi_radio !== undefined) st.fallbackWifiEnabled = map.wifi_radio === "enabled"
 
                 st.hasSunset = map.has_sunset === "1"
                 st.nightLightOn = map.sunset_run === "1"
@@ -509,8 +508,6 @@ Item {
     function toggleWifi() {
         if (!hasNmcli) return
         const next = !wifiEnabled
-        wifiEnabled = next
-        if (!next) wifiSsid = ""
         runCmd('nmcli radio wifi "$1"', [next ? "on" : "off"], 450)
     }
 
@@ -578,13 +575,10 @@ Item {
         if (!hasNmcli && !hasBt) return
         const enableFlight = !flightMode
         if (enableFlight) {
-            wifiEnabled = false
-            wifiSsid = ""
             btEnabled = false
             btDevice = ""
             runCmd('nmcli radio all off >/dev/null 2>&1; bluetoothctl power off >/dev/null 2>&1', [], 500)
         } else {
-            if (hasNmcli) wifiEnabled = true
             if (hasBt) btEnabled = true
             runCmd('(command -v nmcli >/dev/null 2>&1 && nmcli radio all on >/dev/null 2>&1); (command -v bluetoothctl >/dev/null 2>&1 && bluetoothctl power on >/dev/null 2>&1)', [], 600)
         }
@@ -1030,15 +1024,18 @@ Item {
     Component {
         id: compWifi
         ToggleTile {
-            iconName: st.wifiEnabled ? "wifi" : "wifi_off"
+            iconName: NetworkStatus.icon
             iconAlt: "W"
-            titleText: "Wi-Fi"
-            subText: !st.hasNmcli ? "No nmcli" : (st.wifiEnabled ? (st.wifiSsid !== "" ? st.wifiSsid : "On") : "Off")
+            titleText: NetworkStatus.preferred ? NetworkStatus.title : "Network"
+            subText: NetworkStatus.preferred
+                ? (NetworkStatus.preferred.name || "Connected")
+                : (NetworkStatus.disconnected ? "Disconnected" : "Status unavailable")
             trailIcon: "chevron_right"
             trailAlt: ">"
             tileOn: st.wifiEnabled
             tileAvailable: st.hasNmcli
-            tooltipText: "Wi-Fi radio toggle · click arrow for network settings"
+            tooltipText: NetworkStatus.tooltip + "\nWi-Fi radio "
+                + (st.wifiEnabled ? "on" : "off") + " · Click to toggle · Arrow for settings"
             onToggled: st.toggleWifi()
             onTrailClicked: st.openSettings("network")
         }
@@ -1236,11 +1233,10 @@ Item {
             spacing: 8
 
             Ico {
-                visible: st.hasNmcli
-                name: !st.wifiEnabled ? "wifi_off" : (st.wifiSsid !== "" ? "wifi" : "network_wifi")
+                name: NetworkStatus.icon
                 alt: "W"
                 font.pixelSize: core.scale(14)
-                color: st.wifiEnabled ? Theme.brandAccent : Theme.textMuted
+                color: NetworkStatus.preferred ? Theme.brandAccent : Theme.textMuted
             }
 
             Ico {

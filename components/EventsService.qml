@@ -82,7 +82,10 @@ Scope {
     Process {
         id: watcherProc
         command: [root.watcherScript]
-        environment: ({ "GPS_DEVICE_WATCHER_PARENT_PID": String(Quickshell.processId) })
+        environment: ({
+            "GPS_DEVICE_WATCHER_PARENT_PID": String(Quickshell.processId),
+            "GPS_NETWORK_SOCKET": NetworkStatus.socketPath
+        })
         running: true
         onStarted: watcherStabilityTimer.restart()
         onRunningChanged: {

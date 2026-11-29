@@ -8,11 +8,13 @@ Verifies:
 - Debounce and notification handling
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -76,9 +78,28 @@ class SystemBus:
             time.sleep(30)
         self.receivers = []
 
+    def call_async(self, name, path, interface, method, signature, args, reply, error, timeout):
+        from gi.repository import GLib
+        assert 0 < timeout <= 0.5
+        profiles = {
+            "org.freedesktop.NetworkManager": {
+                "State": 70, "Connectivity": 4, "WirelessEnabled": True,
+                "ActiveConnections": ["/fixture/connection"], "PrimaryConnection": "/fixture/connection",
+            },
+            "org.freedesktop.NetworkManager.Connection.Active": {
+                "Type": "802-11-wireless", "State": 2, "Id": "Fixture Wi-Fi", "Devices": ["/fixture/nic"],
+            },
+            "org.freedesktop.NetworkManager.Device": {"Interface": "fixture-wifi"},
+        }
+        def respond():
+            reply(":fixture" if method == "GetNameOwner" else profiles[args[0]])
+            return False
+        GLib.idle_add(respond)
+
     def add_signal_receiver(self, handler, **match):
         self.receivers.append((handler, match))
-        if len(self.receivers) == 4:
+        expected = 5 if os.environ.get("GPS_NETWORK_SOCKET") else 4
+        if len(self.receivers) == expected:
             from gi.repository import GLib
             def emit_fixture_events():
                 callbacks = {(match["bus_name"], match["signal_name"]): handler
@@ -239,6 +260,41 @@ class DeviceWatcherTests(unittest.TestCase):
              "path": "/fixture/bluetooth"},
             {"type": "wifi", "action": "connected", "name": "Fixture Wi-Fi"},
         ])
+
+    def test_designated_watcher_streams_network_and_foreign_watcher_leaves_it_alone(self):
+        session = "fixture"
+        digest = hashlib.md5(session.encode(), usedforsecurity=False).hexdigest()
+        path = Path(self.env["XDG_RUNTIME_DIR"]) / f"gps-net-{digest}.sock"
+        env = {**self.env, "GPS_NETWORK_SOCKET": str(path), "HYPRLAND_INSTANCE_SIGNATURE": session,
+               "GPS_DEVICE_WATCHER_PARENT_PID": str(os.getpid()), "WATCHER_FORBID_PROC": "1"}
+        command = [sys.executable, "-c", WATCHER_RUNNER, str(WATCHER)]
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as owner:
+            try:
+                self.assertEqual(self.read_line(owner.stderr), "watcher ready")
+                inode = path.stat().st_ino
+                self.run_owned_watcher(None, WATCHER_FORBID_PROC="1")
+                self.assertEqual(path.stat().st_ino, inode)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(3)
+                    client.connect(str(path))
+                    with client.makefile() as stream:
+                        state = json.loads(stream.readline())
+                        if not state:
+                            state = json.loads(stream.readline())
+                        self.assertEqual(state["connections"], [
+                            {"type": "wifi", "name": "Fixture Wi-Fi", "interface": "fixture-wifi"},
+                        ])
+                        owner.terminate()
+                        output, errors = owner.communicate(timeout=5)
+                        self.assertEqual(owner.returncode, 0, errors)
+                        self.assertEqual(len(output.splitlines()), 4)
+                        self.assertEqual(stream.readline(), "")
+                        self.assertFalse(path.exists())
+            finally:
+                if owner.poll() is None:
+                    owner.terminate()
+                    owner.communicate(timeout=5)
 
     def test_deprecated_pid_file_option_leaves_explicit_paths_alone(self):
         target = self.root / "target"
