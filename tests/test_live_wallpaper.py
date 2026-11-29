@@ -63,6 +63,7 @@ class LiveWallpaperSubsystemTests(unittest.TestCase):
         self.patch_curr = patch.object(set_wallpaper, "get_current_wallpaper", return_value=str(self.static_img))
         self.patch_watcher_start = patch.object(gps_wallpaper, "start_watcher_daemon", return_value=True)
         self.patch_watcher_stop = patch.object(gps_wallpaper, "stop_watcher_daemon", return_value=True)
+        self.patch_session = patch.object(gps_wallpaper, "_resolve_session", return_value=None)
         self.patch_config.start()
         self.patch_runtime.start()
         self.patch_cache.start()
@@ -70,8 +71,10 @@ class LiveWallpaperSubsystemTests(unittest.TestCase):
         self.patch_curr.start()
         self.patch_watcher_start.start()
         self.patch_watcher_stop.start()
+        self.patch_session.start()
 
     def tearDown(self):
+        self.patch_session.stop()
         self.patch_watcher_stop.stop()
         self.patch_watcher_start.stop()
         self.patch_curr.stop()
@@ -236,12 +239,14 @@ class LiveWallpaperSubsystemTests(unittest.TestCase):
     def test_09_stopping_video_playback(self):
         pid_file = gps_wallpaper.get_pid_file_path()
         pid_file.write_text("55555\n")
+        fake_session = SimpleNamespace(session_dir=self.runtime_dir)
 
-        with patch.object(gps_wallpaper, "get_running_mpvpaper_pids", return_value=[55555]), \
-             patch("os.kill") as mock_kill:
+        with patch.object(gps_wallpaper, "_resolve_session", return_value=fake_session), \
+             patch("gps_session.ensure_session_dir", return_value=self.runtime_dir), \
+             patch("gps_session.stop_role", return_value="graceful") as mock_stop_role:
             stopped = gps_wallpaper.stop_live_wallpaper()
             self.assertTrue(stopped)
-            mock_kill.assert_called_with(55555, signal.SIGTERM)
+            mock_stop_role.assert_called_once_with(fake_session, "mpvpaper", timeout=1.0)
             self.assertFalse(pid_file.exists())
 
     # 10. Wallpaper restoration after GPS restart
@@ -636,13 +641,15 @@ class LiveWallpaperSubsystemTests(unittest.TestCase):
 
     # 31. Controller shutdown cleans up all processes
     def test_31_controller_shutdown_cleans_up_all_processes(self):
-        with patch.object(gps_wallpaper, "get_running_mpvpaper_pids", return_value=[12121]), \
+        fake_session = SimpleNamespace(session_dir=self.runtime_dir)
+        with patch.object(gps_wallpaper, "_resolve_session", return_value=fake_session), \
+             patch("gps_session.ensure_session_dir", return_value=self.runtime_dir), \
              patch.object(gps_wallpaper, "stop_watcher_daemon") as mock_stop_watcher, \
-             patch("os.kill") as mock_kill:
+             patch("gps_session.stop_role", return_value="graceful") as mock_stop_role:
             ok = gps_wallpaper.stop_live_wallpaper(stop_watcher=True)
             self.assertTrue(ok)
             mock_stop_watcher.assert_called_once()
-            mock_kill.assert_called_with(12121, signal.SIGTERM)
+            mock_stop_role.assert_called_once_with(fake_session, "mpvpaper", timeout=1.0)
 
     # 32. IPC socket path generation in runtime directory
     def test_32_ipc_socket_path_generation(self):

@@ -400,6 +400,163 @@ class SessionOwnershipTests(unittest.TestCase):
         self.assertTrue(report_b["components"]["shell"]["alive"], (report_b, wd_b.stderr))
         self.assertEqual(report_b["components"]["shell"]["pid"], shell_b.pid)
 
+    def test_mpvpaper_is_session_scoped_and_preserves_single_session_and_stale_pid(self):
+        # Install stub mpvpaper (binds --input-ipc-server socket and answers time-pos) and stub ffmpeg
+        (self.stubs / "mpvpaper").write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, re, signal, socket, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "opts = ' '.join(sys.argv[1:])\n"
+            "m = re.search(r'--input-ipc-server=(\\S+)', opts)\n"
+            "sock = None\n"
+            "if m:\n"
+            "    sock_path = m.group(1)\n"
+            "    if os.path.exists(sock_path):\n"
+            "        os.unlink(sock_path)\n"
+            "    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "    sock.bind(sock_path)\n"
+            "    sock.listen(4)\n"
+            "    sock.settimeout(0.2)\n"
+            "while True:\n"
+            "    if sock is not None:\n"
+            "        try:\n"
+            "            conn, _ = sock.accept()\n"
+            "            with conn:\n"
+            "                conn.sendall(b'{\"event\": \"playback-restart\"}\\n')\n"
+            "                time.sleep(0.2)\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "    else:\n"
+            "        time.sleep(0.2)\n"
+        )
+        (self.stubs / "mpvpaper").chmod(0o755)
+        (self.stubs / "ffmpeg").write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "from PIL import Image\n"
+            "out = pathlib.Path(sys.argv[-1])\n"
+            "out.parent.mkdir(parents=True, exist_ok=True)\n"
+            "Image.new('RGB', (16, 16), color=(10, 20, 30)).save(out, format='JPEG')\n"
+        )
+        (self.stubs / "ffmpeg").chmod(0o755)
+
+        env_a = self._env_for(self.home_a, self.sig_a, self.wl_a)
+        env_b = self._env_for(self.home_b, self.sig_b, self.wl_b)
+        sess_a = gps_session.resolve_session(env_a)
+        sess_b = gps_session.resolve_session(env_b)
+
+        video_a = self.root / "wall_a.mp4"
+        video_a2 = self.root / "wall_a2.mp4"
+        video_b = self.root / "wall_b.mp4"
+        static_a = self.root / "static_a.png"
+        video_a.write_bytes(b"video-a")
+        video_a2.write_bytes(b"video-a2")
+        video_b.write_bytes(b"video-b")
+        from PIL import Image
+        Image.new("RGB", (16, 16), color=(40, 80, 120)).save(static_a)
+
+        # 1. Start live wallpaper in Session B and Session A
+        res_b = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json, sys; sys.path.insert(0, sys.argv[1]); import gps_wallpaper; "
+                "print(json.dumps(gps_wallpaper.apply_live_wallpaper(sys.argv[2], start_watcher=False)))",
+                str(SCRIPTS),
+                str(video_b),
+            ],
+            env=env_b, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res_b.returncode, 0, res_b.stderr)
+        out_b = json.loads(res_b.stdout)
+        self.assertTrue(out_b.get("ok"), out_b)
+        pid_b = out_b["pid"]
+
+        res_a = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json, sys; sys.path.insert(0, sys.argv[1]); import gps_wallpaper; "
+                "print(json.dumps(gps_wallpaper.apply_live_wallpaper(sys.argv[2], start_watcher=False)))",
+                str(SCRIPTS),
+                str(video_a),
+            ],
+            env=env_a, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res_a.returncode, 0, res_a.stderr)
+        out_a = json.loads(res_a.stdout)
+        self.assertTrue(out_a.get("ok"), out_a)
+        pid_a = out_a["pid"]
+        self.assertNotEqual(pid_a, pid_b)
+
+        # Runtime records and sockets are session-scoped, never shared
+        self.assertTrue((sess_a.session_dir / "mpvpaper.pid").is_file())
+        self.assertTrue((sess_b.session_dir / "mpvpaper.pid").is_file())
+        self.assertFalse((self.runtime / "gps" / "mpvpaper.pid").exists())
+        self.assertFalse((self.runtime / "gps" / "mpvpaper-ipc.sock").exists())
+
+        # Ordinary single-session discovery sees only its own mpvpaper PID
+        insp_a = json.loads(subprocess.check_output(
+            [sys.executable, str(SCRIPTS / "gps_wallpaper.py"), "inspect"],
+            env=env_a, text=True, timeout=10,
+        ))
+        insp_b = json.loads(subprocess.check_output(
+            [sys.executable, str(SCRIPTS / "gps_wallpaper.py"), "inspect"],
+            env=env_b, text=True, timeout=10,
+        ))
+        self.assertEqual(insp_a["mpvpaper_pids"], [pid_a])
+        self.assertEqual(insp_b["mpvpaper_pids"], [pid_b])
+
+        # 2. Stale/reused PID in Session A's mpvpaper.pid must not kill unrelated process,
+        #    and stopping Session A's wallpaper must not touch Session B's mpvpaper.
+        unrelated = subprocess.Popen(["sleep", "30"], env=env_b)
+        self.children.append(unrelated)
+        (sess_a.session_dir / "mpvpaper.pid").write_text(f"{unrelated.pid}\n", encoding="utf-8")
+
+        stop_a = subprocess.run(
+            [sys.executable, str(SCRIPTS / "gps_wallpaper.py"), "stop"],
+            env=env_a, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(stop_a.returncode, 0, stop_a.stderr)
+        self.assertFalse((sess_a.session_dir / "mpvpaper.pid").exists())
+        self.assertIsNone(unrelated.poll())
+        import gps_wallpaper
+        self.assertFalse(gps_wallpaper.is_pid_alive(pid_a))
+        self.assertTrue(gps_wallpaper.is_pid_alive(pid_b))
+
+        # 3. Replacing Session A's live wallpaper leaves Session B's mpvpaper alive
+        res_a2 = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json, sys; sys.path.insert(0, sys.argv[1]); import gps_wallpaper; "
+                "print(json.dumps(gps_wallpaper.apply_live_wallpaper(sys.argv[2], start_watcher=False)))",
+                str(SCRIPTS),
+                str(video_a2),
+            ],
+            env=env_a, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res_a2.returncode, 0, res_a2.stderr)
+        pid_a2 = json.loads(res_a2.stdout)["pid"]
+        self.assertTrue(gps_wallpaper.is_pid_alive(pid_a2))
+        self.assertTrue(gps_wallpaper.is_pid_alive(pid_b))
+
+        # 4. Session A's wallpaper restore to static stops Session A's mpvpaper but leaves Session B's alive
+        (self.home_a / ".config/quickshell/gps-wallpaper-state.json").write_text(
+            json.dumps({"type": "static", "path": str(static_a)}), encoding="utf-8"
+        )
+        rest_a = subprocess.run(
+            [sys.executable, str(SCRIPTS / "gps_wallpaper.py"), "restore"],
+            env=env_a, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(rest_a.returncode, 0, rest_a.stderr)
+        self.assertFalse(gps_wallpaper.is_pid_alive(pid_a2))
+        self.assertTrue(gps_wallpaper.is_pid_alive(pid_b))
+
+        # Clean up Session B's mpvpaper and watcher
+        gps_session.stop_roles(sess_a, ("mpvpaper", "wallpaper_watcher"))
+        gps_session.stop_roles(sess_b, ("mpvpaper", "wallpaper_watcher"))
+
 
 if __name__ == "__main__":
     unittest.main()

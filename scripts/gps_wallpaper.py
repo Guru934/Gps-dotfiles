@@ -65,20 +65,43 @@ def get_last_static_path() -> Path:
     return get_config_dir() / "gps-last-wall-static.txt"
 
 
+def _resolve_session():
+    """Resolve the verified compositor session, or None when unavailable/invalid."""
+    if not (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("WAYLAND_DISPLAY")):
+        return None
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import gps_session
+        return gps_session.resolve_session()
+    except Exception:
+        return None
+
+
+def get_session_runtime_dir() -> Path:
+    """Return the session-scoped runtime dir when a verified session exists, else get_runtime_dir()."""
+    session = _resolve_session()
+    if session is not None:
+        import gps_session
+        return gps_session.ensure_session_dir(session)
+    return get_runtime_dir()
+
+
 def get_pid_file_path() -> Path:
-    return get_runtime_dir() / "mpvpaper.pid"
+    return get_session_runtime_dir() / "mpvpaper.pid"
 
 
 def get_mpv_ipc_socket_path() -> Path:
-    return get_runtime_dir() / "mpvpaper-ipc.sock"
+    return get_session_runtime_dir() / "mpvpaper-ipc.sock"
 
 
 def get_watcher_pid_file_path() -> Path:
-    return get_runtime_dir() / "wallpaper-watcher.pid"
+    return get_session_runtime_dir() / "wallpaper-watcher.pid"
 
 
 def get_watcher_lock_file_path() -> Path:
-    return get_runtime_dir() / "wallpaper-watcher.lock"
+    return get_session_runtime_dir() / "wallpaper-watcher.lock"
 
 
 def is_video_file(path: Path | str) -> bool:
@@ -188,117 +211,26 @@ def is_pid_alive(pid: int) -> bool:
 
 
 def get_running_mpvpaper_pids() -> list[int]:
-    """Find all mpvpaper PIDs strictly owned by the current UID and not zombies."""
-    my_uid = os.getuid()
-    my_pid = os.getpid()
-    pids: list[int] = []
-
-    # 1. Check PID file
-    pid_file = get_pid_file_path()
-    if pid_file.is_file():
-        try:
-            val = int(pid_file.read_text(encoding="utf-8").strip())
-            if val > 0 and val != my_pid:
-                pids.append(val)
-        except (ValueError, OSError):
-            pass
-
-    # 2. Check /proc for user processes whose executable is mpvpaper
-    proc_dir = Path("/proc")
-    if proc_dir.is_dir():
-        for entry in proc_dir.iterdir():
-            if not entry.name.isdigit():
-                continue
-            pid = int(entry.name)
-            if pid == my_pid:
-                continue
-            try:
-                stat = entry.stat()
-                if stat.st_uid != my_uid:
-                    continue
-                comm_path = entry / "comm"
-                if comm_path.is_file() and comm_path.read_text(encoding="utf-8", errors="ignore").strip() == "mpvpaper":
-                    if pid not in pids:
-                        pids.append(pid)
-            except (OSError, PermissionError):
-                continue
-
-    # Filter only actually verified and alive (non-zombie) PIDs
-    confirmed: list[int] = []
-    for pid in pids:
-        try:
-            proc_p = Path(f"/proc/{pid}")
-            if proc_p.is_dir() and proc_p.stat().st_uid == my_uid:
-                comm_path = proc_p / "comm"
-                if comm_path.is_file() and comm_path.read_text(encoding="utf-8", errors="ignore").strip() == "mpvpaper":
-                    if is_pid_alive(pid):
-                        confirmed.append(pid)
-                    else:
-                        try:
-                            os.waitpid(pid, os.WNOHANG)
-                        except OSError:
-                            pass
-        except (OSError, PermissionError):
-            continue
-
-    return confirmed
+    """Find live mpvpaper PIDs strictly owned by this verified compositor session."""
+    session = _resolve_session()
+    if session is None:
+        return []
+    import gps_session
+    return [pid for pid, _ in gps_session.find_owned_pids(session, "mpvpaper")]
 
 
 def stop_live_wallpaper(timeout: float = 1.0, stop_watcher: bool = False) -> bool:
-    """Safely terminate any running mpvpaper processes owned by current user."""
+    """Safely terminate any running mpvpaper processes owned by this verified session."""
     if stop_watcher:
         stop_watcher_daemon(timeout=timeout)
 
     pid_file = get_pid_file_path()
     ipc_file = get_mpv_ipc_socket_path()
-    pids = get_running_mpvpaper_pids()
 
-    if not pids:
-        if pid_file.is_file():
-            try:
-                pid_file.unlink()
-            except OSError:
-                pass
-        if ipc_file.is_socket() or ipc_file.is_file():
-            try:
-                ipc_file.unlink()
-            except OSError:
-                pass
-        return True
-
-    # Send SIGTERM
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-
-    # Wait gracefully with low-latency polling
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        alive = []
-        for p in pids:
-            try:
-                os.waitpid(p, os.WNOHANG)
-            except OSError:
-                pass
-            if is_pid_alive(p):
-                alive.append(p)
-        if not alive:
-            break
-        time.sleep(0.005)
-
-    # Fallback to SIGKILL for any stubborn process
-    for pid in pids:
-        try:
-            if is_pid_alive(pid):
-                os.kill(pid, signal.SIGKILL)
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except OSError:
-                    pass
-        except OSError:
-            pass
+    session = _resolve_session()
+    if session is not None:
+        import gps_session
+        gps_session.stop_role(session, "mpvpaper", timeout=timeout)
 
     if pid_file.is_file():
         try:
@@ -585,14 +517,11 @@ def get_visible_application_window_count() -> int:
 
 def get_running_watcher_pid() -> int | None:
     """Inspect and return verified PID of running wallpaper watcher daemon in this session."""
-    if not (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("WAYLAND_DISPLAY")):
+    session = _resolve_session()
+    if session is None:
         return None
     try:
-        scripts_dir = str(Path(__file__).resolve().parent)
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
         import gps_session
-        session = gps_session.resolve_session()
         found = gps_session.find_owned_pids(session, "wallpaper_watcher")
         return found[0][0] if found else None
     except Exception:
@@ -601,14 +530,11 @@ def get_running_watcher_pid() -> int | None:
 
 def stop_watcher_daemon(timeout: float = 1.5) -> bool:
     """Safely terminate wallpaper watcher daemon owned by this verified session."""
-    if not (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("WAYLAND_DISPLAY")):
+    session = _resolve_session()
+    if session is None:
         return True
     try:
-        scripts_dir = str(Path(__file__).resolve().parent)
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
         import gps_session
-        session = gps_session.resolve_session()
         gps_session.stop_role(session, "wallpaper_watcher", timeout=timeout)
         pid_file = get_watcher_pid_file_path()
         pid_file.unlink(missing_ok=True)
@@ -1050,11 +976,16 @@ def apply_live_wallpaper(
         str(v_path),
     ]
 
+    session = _resolve_session()
     try:
+        spawn_env = os.environ.copy()
+        if session is not None:
+            spawn_env["GPS_SESSION_TOKEN"] = session.session_token
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=spawn_env,
             start_new_session=True,
         )
     except Exception as e:
@@ -1077,6 +1008,12 @@ def apply_live_wallpaper(
         atomic_write(pid_file, f"{proc.pid}\n")
     except Exception:
         pass
+    if session is not None:
+        try:
+            import gps_session
+            gps_session.record_role(session, "mpvpaper", pids=[proc.pid])
+        except Exception:
+            pass
 
     # Save state
     state = {

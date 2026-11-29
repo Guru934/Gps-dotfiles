@@ -63,3 +63,20 @@ Acceptance recorded on 2026-11-29.
 - **Live password checks passed.** The owner confirmed that `sudo` prompted for a password and returned UID `0`, and that Hyprlock unlocked with the account password. The administrator recovery TTY was closed after testing.
 - **Live SDDM login pending.** The SDDM PAM file passed the read-only configuration check. Verify password login through SDDM at the next normal startup.
 - **Integration pending.** Commit `501ecfb` preserves the accepted rail on `feature/adaptive-rail`, after the repository Howdy cleanup. Startup qualification worktrees have local changes that overlap `scripts/gps-device-watcher`, `shell.qml`, and `components/LeftRail.qml`. Reconcile those changes in a separate integration worktree and verify watcher ownership, network state, and startup behavior before merging the combined feature.
+
+## Phase 3B.4R.1 Pre-Merge Correction (Post-`af5e97ac`)
+
+- **mpvpaper session isolation (`scripts/gps_wallpaper.py`):**
+  - Replaced UID-wide `/proc` `mpvpaper` scanning in `get_running_mpvpaper_pids()` and `os.kill()` termination in `stop_live_wallpaper()` with `gps_session.resolve_session()`, `gps_session.find_owned_pids(session, "mpvpaper")`, `gps_session.record_role(session, "mpvpaper", ...)`, and `gps_session.stop_role(session, "mpvpaper", ...)`.
+  - Scoped `mpvpaper.pid`, `mpvpaper-ipc.sock`, `wallpaper-watcher.pid`, and `wallpaper-watcher.lock` to `session.session_dir` (`$XDG_RUNTIME_DIR/gps/sessions/<session_key>/`) via `get_session_runtime_dir()` when a verified compositor session exists, with fail-closed discovery/termination when no verified session is available.
+  - Added `test_mpvpaper_is_session_scoped_and_preserves_single_session_and_stale_pid` in `tests/test_session_ownership.py` covering two-session isolation (stop, replace, and static restore in Session A leaving Session B's `mpvpaper` untouched), ordinary single-session discovery, and stale/reused PID safety.
+- **Evidence inconsistency resolution:**
+  1. **Process termination mechanism:** `scripts/gps_session.py` uses `os.pidfd_open(pid, 0)` (`_open_verified_pidfd`) after `/proc/<pid>` UID, `starttime`, `cmdline`/`exe`, and session environment verification, and delivers `SIGTERM`/`SIGKILL` via `signal.pidfd_send_signal(pidfd, ...)`, preventing PID-reuse races. With `stop_live_wallpaper()` migrated to `gps_session.stop_role()`, `mpvpaper` termination also uses `pidfd_send_signal`.
+  2. **NetworkManager real-watcher private D-Bus regression:** `tests/test_network_status.py::NetworkRecoveryDBusTests::test_same_owner_multi_timeout_recovery_and_both_consumers_and_idle_silence` passed (`12/12` in `tests/test_network_status.py`), verifying recovery after multiple same-owner timeouts without post-recovery owner-change or property-change signals.
+- **Test results and baseline failures:**
+  - `tests/test_session_ownership.py`: `6/6` passed.
+  - `tests/test_network_status.py`: `12/12` passed.
+  - `tests/test_live_wallpaper.py`: `37/38` passed; `1` baseline failure reproduced (`test_23_battery_full_ac_connected_play_permitted`, where un-autospecced `patch("pathlib.Path.is_dir", side_effect=lambda p: ...)` in the pre-existing test raises `TypeError` caught by `is_ac_connected()`). The remaining three baseline failures from the full hermetic suite were not re-run per efficiency restrictions.
+- **Acceptance evidence status:**
+  - **Still applicable:** QuickShell guest build (`.snapshots/quickshell-build-r1/`), PAM/Howdy cleanup, adaptive rail layout, Island integration, and NetworkManager/session-ownership acceptance evidence from `af5e97ac` (`.snapshots/combined-main-island-r1-remediation/`, run `5a1095daeacb4fa78516e009db1a3ffd`).
+  - **Superseded/invalidated:** Prior `mpvpaper`/live-wallpaper lifecycle sign-off on `af5e97ac` is superseded by the `scripts/gps_wallpaper.py` session-isolation correction and verified by the updated `tests/test_session_ownership.py` and `tests/test_live_wallpaper.py` runs.
