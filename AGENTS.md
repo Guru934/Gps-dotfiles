@@ -10,7 +10,7 @@ This document provides the authoritative instruction system for all AI coding ag
 
 - **island/** - GPS Island QuickShell instance (separate process). Contains Island.qml and all state management.
   - `Island.qml` - Owns window, morphing pill, live data, and state priority
-  - `states/` - Individual state files (Alert, Charge, Clip, Dnd, FaceLock, Launcher, Music, PetFx, Privacy, Workspace)
+  - `states/` - Individual state files (Alert, Charge, Clip, Dnd, Launcher, Music, PetFx, Privacy, Workspace)
 
 - **components/** - Reusable visual primitives and utility components
   - `ToolboxWindow.qml`, `MediaHubWindow.qml` - Standard window surfaces

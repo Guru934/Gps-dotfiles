@@ -52,3 +52,11 @@
   - Added session taint defense-in-depth and blocked reason logging in `history.jsonl`.
   - Added `gps-doctor` health check for repository resolution, whitelist validity, and describe/status readiness.
   - Hermetic tests in `tests/test_toolbox_bridge_contract.py` and `tests/test_gps_doctor.py` (96/96 tests passing).
+
+## GPS Left Rail and Password-Based Locking
+
+- Adaptive network indicator, center clock, and middle-section alignment accepted in the live preview. At 1920×1200 and GPS UI scale 1.15, the gaps measured 98 px and 97 px.
+- GPS lockscreen setup now generates a password-based Hyprlock PAM stack using the distribution's existing login policy. The Island's Howdy startup probe and the lockscreen's Howdy status queries were removed.
+- The integration test covers setup without Howdy, the fallback login policy, and backup and replacement of legacy stacks in temporary PAM directories. Host PAM files were inspected read-only. Legacy entries in Hyprlock, SDDM, and sudo require a separate administrator-approved change.
+- An isolated Linux-PAM check using the generated Hyprlock service and copies of the distribution login files rejected an incorrect fixture password and accepted the correct fixture password and account.
+- The full hermetic suite passed all 97 test files after the cleanup.

@@ -4,7 +4,7 @@
 # expression/comment), so every dynamic line lives here instead.
 # Modes: bat | net | kb | caps | clients
 #        | media-title | media-artist | media-vol
-#        | user | host | auth | howdy-status
+#        | user | host | auth
 set -u
 
 truncate_text() {
@@ -140,35 +140,6 @@ host)
     ;;
 auth)
     grp=$(id -gn 2>/dev/null || echo rice)
-    if grep -q pam_howdy /etc/pam.d/hyprlock 2>/dev/null; then
-        printf '%s // pam_howdy + unix\n' "$grp"
-    elif [ -f /etc/pam.d/hyprlock ]; then
-        printf '%s // pam_unix\n' "$grp"
-    else
-        printf '%s // pam_unix (su)\n' "$grp"
-    fi
-    ;;
-howdy-status)
-    model="/etc/howdy/models/$(whoami).dat"
-    wired=no
-    grep -q pam_howdy /etc/pam.d/hyprlock 2>/dev/null && wired=yes
-    if [ -f "$model" ] && [ "$wired" = yes ]; then
-        dev=$(sed -n 's/^device_path[[:space:]]*=[[:space:]]*//p' /etc/howdy/config.ini 2>/dev/null | head -1)
-        [ -n "$dev" ] || dev="/dev/video0"
-        echo "Armed // $(basename "$dev")"
-    elif [ "$wired" = yes ]; then
-        echo 'Ready — enroll: sudo howdy add'
-    elif [ -f "$model" ]; then
-        echo 'Enrolled // PAM unconfigured'
-    else
-        echo 'Not configured // see README'
-    fi
-    ;;
-sockets)
-    if grep -q pam_howdy /etc/pam.d/hyprlock 2>/dev/null; then
-        echo '1 SOCKET ONLINE'
-    else
-        echo '0 SOCKETS ONLINE'
-    fi
+    printf '%s // PAM password\n' "$grp"
     ;;
 esac

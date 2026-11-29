@@ -146,10 +146,8 @@ binding in this session.
 ------------------------------------------------------------------------
 - Launch: Super + L, or the Left Rail power menu -> Lock Screen, or
   Dashboard -> TOOLS -> LOCK SCREEN.
-- Unlock: your account password (pam_unix via the dedicated /etc/pam.d/
-  hyprlock stack). Howdy face unlock is inactive until you enroll a face
-  model yourself with `sudo howdy add`.
+- Unlock with your account password using the Hyprlock PAM service.
 - Recovery if a lock ever misbehaves: switch to a TTY with Ctrl+Alt+F3,
   log in, and run: pkill -x hyprlock
-- Full rollback instructions for the PAM stack: see README section 3.8 and
+- Full rollback instructions for the PAM stack: see README section 4.8 and
   the output of scripts/setup-lockscreen.sh.
