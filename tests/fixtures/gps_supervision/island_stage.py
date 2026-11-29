@@ -33,6 +33,9 @@ def stage(root, proof_only, kernel, *, run_id, profile, quickshell_package,
     qml = replace_once(qml, "                activeOwner: true,\n", "")
     # Drive the live Launcher component and its normal activation handler.
     qml = replace_once(qml, "        function launcher(state: string): string {", """
+        function fixtureNetwork(): string {
+            return JSON.stringify({icon: NetworkStatus.icon, tooltip: NetworkStatus.tooltip})
+        }
         function fixtureLauncher(request: string): string {
             const probe = JSON.parse(request)
             root.setLauncher(true)

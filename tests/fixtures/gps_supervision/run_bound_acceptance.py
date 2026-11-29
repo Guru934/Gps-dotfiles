@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -21,9 +22,9 @@ def digest(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
-def snapshot():
+def snapshot(expected_commit=BASELINE):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if head != BASELINE:
+    if head != expected_commit:
         raise RuntimeError(f"Unexpected qualification baseline: {head}")
     names = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT)
@@ -53,7 +54,7 @@ def snapshot():
     return files
 
 
-def manifest(run_id, command, package, kernel):
+def manifest(run_id, command, package, kernel, candidate=BASELINE):
     with tarfile.open(package, "r:") as archive, archive.extractfile("./usr/bin/quickshell") as binary:
         binary_sha = hashlib.file_digest(binary, "sha256").hexdigest()
     recipe = HERE / "island/build"
@@ -67,9 +68,12 @@ def manifest(run_id, command, package, kernel):
     if sidecar != expected:
         raise RuntimeError("QuickShell artifact or build identity differs")
     return dict(
-        baseline=BASELINE, run_id=run_id, sources=snapshot(), command=command,
+        baseline=BASELINE, candidate=candidate, run_id=run_id, sources=snapshot(candidate), command=command,
         runner_sha256=digest(HERE / "run_sddm.py"), quickshell=expected,
         kernel_sha256=digest(kernel), python=sys.version,
+        staged_runtime={path: digest(Path(path)) for path in (
+            "/usr/bin/quickshell", "/usr/lib/libQt6DBus.so.6", "/usr/lib/libQt6Core.so.6",
+            "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf")},
         host_kernel=os.uname().release,
         packages=subprocess.check_output(
             ["pacman", "-Q", "uwsm", "hyprland", "systemd", "qt6-base", "sddm"],
@@ -85,10 +89,14 @@ def main():
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--quickshell-package", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--candidate", default=BASELINE,
+                        help="Exact Git commit hash expected for this run")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--restart-only", action="store_true")
     mode.add_argument("--notification-only", action="store_true")
     args = parser.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}", args.candidate):
+        parser.error("candidate must be a full Git SHA-1")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".snapshots"):
         parser.error("use an output directory under the ignored .snapshots directory")
@@ -102,12 +110,12 @@ def main():
         command.append("--restart-only")
     if args.notification_only:
         command.append("--notification-only")
-    before = manifest(run_id, command, package, kernel)
+    before = manifest(run_id, command, package, kernel, args.candidate)
     (output / "before.json").write_text(json.dumps(before, indent=2) + "\n")
     with (output / "acceptance.log").open("xb") as log:
         result = subprocess.run(command, cwd=ROOT, env=before["environment"],
                                 stdout=log, stderr=subprocess.STDOUT)
-    after = manifest(run_id, command, package, kernel)
+    after = manifest(run_id, command, package, kernel, args.candidate)
     (output / "after.json").write_text(json.dumps(after, indent=2) + "\n")
     differences = find_differences(before, after)
     (output / "result.json").write_text(json.dumps(

@@ -229,6 +229,15 @@ PanelWindow {
     IpcHandler {
         target: "gps-main-app-probe"
         function launch() { root.launchFixtureApp() }
+        function railState(): string {
+            if (!root.supervisedMain) return ""
+            return JSON.stringify({
+                icon: NetworkStatus.icon, glyph: wifiBtn.glyph, tooltip: wifiBtn.tooltip,
+                clockVisible: centerClock.visible && centerClock.width > 0 && centerClock.height > 0,
+                clockFits: centerClock.y >= 0 && centerClock.y + centerClock.height <= centerControls.y,
+                probeVisible: fixtureLaunch.visible
+            })
+        }
     }
 
     // F8 in the disposable guest invokes the same action as this rail control.

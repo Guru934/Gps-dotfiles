@@ -1,5 +1,6 @@
 """Measure real Main inside the disposable SDDM guest."""
 
+import atexit
 import json
 import os
 from pathlib import Path
@@ -460,6 +461,73 @@ def reload_probe(main, hook):
     log("GPS_MAIN_RELOAD", feedback=feedback, legacy_attempted=False)
 
 
+def rail_network(main, hook):
+    data = checked("/usr/bin/quickshell", "ipc", "--pid", main["MainPID"], "call",
+                   "gps-main-app-probe", "railState", env=display_env(hook))
+    return json.loads(data)
+
+
+def island_network(island, hook):
+    data = checked("/usr/bin/quickshell", "ipc", "--pid", str(island["pid"]), "call",
+                   "island_" + island["invocation"], "fixtureNetwork", env=display_env(hook))
+    return json.loads(data)
+
+
+def expect_network(main, island, hook, icon):
+    def matches():
+        rail = rail_network(main, hook) if main else None
+        control = island_network(island, hook) if island else None
+        if any(view["icon"] != icon for view in (rail, control) if view is not None):
+            return None
+        if rail and control:
+            assert rail["tooltip"] == control["tooltip"]
+        return rail or control
+
+    return eventually(matches, 25, interval=0.25)
+
+
+def exercise_network(main, island, hook):
+    control = RUNTIME / "gps-network-fixture-mode"
+
+    def mode(value):
+        pending = control.with_suffix(".new")
+        pending.write_text(value)
+        pending.replace(control)
+
+    mode("ethernet")
+    process = subprocess.Popen([sys.executable, "/fixture/main/network_fixture.py", str(control)])
+
+    def cleanup():
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    atexit.register(cleanup)
+    geometry = json.loads(checked(
+        "/usr/bin/quickshell", "ipc", "--pid", main["MainPID"], "call",
+        "rail", "getCapsuleGeometry", env=display_env(hook)))
+    gaps = [geometry[name]["height"] for name in ("gap1", "gap2")]
+    assert min(gaps) >= 0 and abs(gaps[0] - gaps[1]) <= 1, geometry
+    for state, icon, glyph, description in (
+        ("ethernet", "lan", "󰈀", "Guest Ethernet"),
+        ("wifi", "wifi", "󰖩", "Guest Wi-Fi"),
+        ("disconnected", "signal_wifi_off", "󰈂", "Network disconnected"),
+        ("unavailable", "help_outline", "󰋗", "Network status unavailable"),
+        ("ethernet", "lan", "󰈀", "Guest Ethernet"),
+    ):
+        mode(state)
+        rail = expect_network(main, island, hook, icon)
+        assert description in rail["tooltip"], rail
+        assert rail["glyph"] == glyph and rail["clockVisible"] and rail["clockFits"] and rail["probeVisible"], rail
+        log("GPS_RAIL_NETWORK", main_pid=int(main["MainPID"]), state=state, icon=icon,
+            gaps=gaps, island_pid=island["pid"] if island else None, fixture=True)
+
+
+
 def stopped(manager, ticket, main, watcher):
     assert manager.main_drained(ticket, main["ControlGroup"])
     if watcher is not None:
@@ -585,10 +653,16 @@ def main():
         assert island["cgroup"] != main["ControlGroup"]
     elif island_checks:
         island, registration, scoped_apps = island_checks.exercise(manager, ticket, hook, main)
+    verify_network = bool(island_checks and not teardown_only)
+    if verify_network:
+        exercise_network(main, island, hook)
     start_ns = time.monotonic_ns()
     timed_request("stop-main", "main-stopped", ticket)
     stop_elapsed = (time.monotonic_ns() - start_ns) / 1e9
     stopped(manager, ticket, main, watcher)
+    if verify_network:
+        expect_network(None, island, hook, "help_outline")
+        log("GPS_RAIL_SNAPSHOT_CLEARED", reason="stop", island_pid=island["pid"])
     stop_native = manager.properties(role_unit(ticket), "ExecMainCode", "ExecMainStatus", "Result",
                                      "ActiveExitTimestampMonotonic", "InactiveEnterTimestampMonotonic")
     started_us = int(stop_native["ActiveExitTimestampMonotonic"])
@@ -603,6 +677,9 @@ def main():
     manager.try_call("start", role_unit(ticket))
     eventually(lambda: state(manager, role_unit(ticket)) == "failed", 35, interval=0.25)
     main, watcher = start(manager, ticket, hook, "start-main", continue_after_missing_rail=teardown_only)
+    if verify_network:
+        expect_network(main, island, hook, "lan")
+        log("GPS_RAIL_SNAPSHOT_RECOVERED", main_pid=int(main["MainPID"]), island_pid=island["pid"])
     if island_checks:
         after = island_checks.owned(manager, ticket, island)
         assert after["unique"] == registration["unique"]
@@ -624,6 +701,9 @@ def main():
     assert failed and failure["Result"] in ("signal", "core-dump") and failure["ExecMainStatus"] == "11"
     assert failure["NRestarts"] == "0" and failure["InvocationID"] == main["InvocationID"]
     stopped(manager, ticket, main, watcher)
+    if verify_network:
+        expect_network(None, island, hook, "help_outline")
+        log("GPS_RAIL_SNAPSHOT_CLEARED", reason="crash", island_pid=island["pid"])
     answer = direct("status")
     assert answer["ticket"] == ticket and answer["phase"] == "open"
     manager.try_call("start", role_unit(ticket))

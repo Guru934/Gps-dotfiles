@@ -36,6 +36,8 @@ def stage(root, proof_only, kernel, *, run_id, profile):
     for name in ("GLib", "GLibUnix", "GObject", "Gio", "GModule"):
         sddm_stage.stage_package_file(root, f"/usr/lib/girepository-1.0/{name}-2.0.typelib")
     shutil.copytree("/usr/lib/locale/C.utf8", root / "usr/lib/locale/C.utf8")
+    # Render the actual rail glyphs with the guest's existing fontconfig path.
+    sddm_stage.stage_package_file(root, "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf")
     gps = root / "fixture/gps"
     gps.mkdir()
     shutil.copy2(SOURCE / "shell.qml", gps)
@@ -51,6 +53,13 @@ def stage(root, proof_only, kernel, *, run_id, profile):
     # The copied QML occasionally invokes systemctl by name for guest-irrelevant
     # power actions. Lifecycle and scope helpers use an exact absolute binary.
     write(root, "/fixture/main/bin/systemctl", "#!/bin/sh\nexit 96\n", 0o755)
+    write(root, "/etc/dbus-1/system.d/gps-network-fixture.conf", """<busconfig>
+  <policy user="fixture">
+    <allow own="org.freedesktop.NetworkManager"/>
+    <allow send_destination="org.freedesktop.NetworkManager"/>
+  </policy>
+</busconfig>
+""")
     for source in MAIN.glob("*.py"):
         write(root, f"/fixture/main/{source.name}", source.read_text())
     write(root, "/fixture/main/profile", profile or "acceptance")
