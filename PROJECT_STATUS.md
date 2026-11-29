@@ -55,8 +55,11 @@
 
 ## GPS Left Rail and Password-Based Locking
 
-- Adaptive network indicator, center clock, and middle-section alignment accepted in the live preview. At 1920×1200 and GPS UI scale 1.15, the gaps measured 98 px and 97 px.
-- GPS lockscreen setup now generates a password-based Hyprlock PAM stack using the distribution's existing login policy. The Island's Howdy startup probe and the lockscreen's Howdy status queries were removed.
-- The integration test covers setup without Howdy, the fallback login policy, and backup and replacement of legacy stacks in temporary PAM directories. Host PAM files were inspected read-only. Legacy entries in Hyprlock, SDDM, and sudo require a separate administrator-approved change.
-- An isolated Linux-PAM check using the generated Hyprlock service and copies of the distribution login files rejected an incorrect fixture password and accepted the correct fixture password and account.
-- The full hermetic suite passed all 97 test files after the cleanup.
+Acceptance recorded on 2026-11-29.
+
+- **Left rail accepted.** The owner accepted the adaptive network indicator, redesigned center clock, and balanced middle section in the live preview. At 1920×1200 and GPS UI scale 1.15, the gaps above and below the middle section measured 98 px and 97 px.
+- **Repository cleanup verified.** Commit `c87addf` removed the Island and lockscreen Howdy probes. The Hyprlock setup uses the distribution login policy, with `login` as a fallback when `system-local-login` is absent. The prior hermetic suite passed 97/97 and the lockscreen helper passed 29/29 self-checks. Isolated Linux-PAM checks rejected the wrong fixture password and accepted the correct password and account.
+- **System cleanup verified.** The administrator removed the `auth sufficient /usr/lib/security/pam_howdy.so` rule from `/etc/pam.d/hyprlock` and the `auth sufficient pam_howdy.so` rule from both `/etc/pam.d/sddm` and `/etc/pam.d/sudo`. The cleanup script verified all three files. A subsequent read-only check matched all three expected checksums and confirmed that the active Howdy rules were gone. The timestamped backups are in `/etc/pam.d/.gps-howdy-backup-20261129T064350Z-yoLXLQ` on the verified host.
+- **Live password checks passed.** The owner confirmed that `sudo` prompted for a password and returned UID `0`, and that Hyprlock unlocked with the account password. The administrator recovery TTY was closed after testing.
+- **Live SDDM login pending.** The SDDM PAM file passed the read-only configuration check. Verify password login through SDDM at the next normal startup.
+- **Integration pending.** Commit `501ecfb` preserves the accepted rail on `feature/adaptive-rail`, after the repository Howdy cleanup. Startup qualification worktrees have local changes that overlap `scripts/gps-device-watcher`, `shell.qml`, and `components/LeftRail.qml`. Reconcile those changes in a separate integration worktree and verify watcher ownership, network state, and startup behavior before merging the combined feature.
