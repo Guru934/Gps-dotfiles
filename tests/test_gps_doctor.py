@@ -334,7 +334,8 @@ class PolkitAutostartContractTests(unittest.TestCase):
         self.assertIn("polkit_pat", script_text)
         self.assertIn("hyprpolkitagent", script_text)
         self.assertIn("polkit-kde-authentication-agent-1", script_text)
-        self.assertIn("pgrep", script_text)
+        self.assertIn("find polkit", script_text)
+        self.assertNotIn("pgrep", script_text)
         self.assertIn("not duplicating", script_text)
 
 

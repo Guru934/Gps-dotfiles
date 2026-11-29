@@ -190,15 +190,22 @@ Scope {
     // NotificationServer handled by GPS Island
 
     IpcHandler {
+        enabled: !root.supervisedMain
+        target: "dashboard"
+        function toggle() { root.toggleDashboard() }
+        function open() { root.openDashboard(true) }
+        function close() { root.closeDashboard() }
+    }
+
+    IpcHandler {
+        enabled: root.supervisedMain
         target: "dashboard"
         function toggle() { root.toggleDashboard() }
         function open() { root.openDashboard(true) }
         function close() { root.closeDashboard() }
         function fixtureOpenTools() {
-            if (root.supervisedMain) {
-                dashboardHost.activeTab = "tools"
-                root.openDashboard(true)
-            }
+            dashboardHost.activeTab = "tools"
+            root.openDashboard(true)
         }
     }
 

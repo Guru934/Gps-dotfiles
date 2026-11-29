@@ -28,11 +28,16 @@ call_qs() {
     local action="$3"
     shift 3 || true
 
+    local display_flag=()
+    if [[ -z "${WAYLAND_DISPLAY:-}" && -z "${DISPLAY:-}" ]]; then
+        display_flag=(--any-display)
+    fi
+
     local out="" rc=0
     if command -v timeout >/dev/null 2>&1; then
-        out=$(timeout "$TIMEOUT" quickshell ipc --any-display -p "$path" call "$target" "$action" "$@" 2>&1) || rc=$?
+        out=$(timeout "$TIMEOUT" quickshell ipc "${display_flag[@]}" -p "$path" call "$target" "$action" "$@" 2>&1) || rc=$?
     else
-        out=$(quickshell ipc --any-display -p "$path" call "$target" "$action" "$@" 2>&1) || rc=$?
+        out=$(quickshell ipc "${display_flag[@]}" -p "$path" call "$target" "$action" "$@" 2>&1) || rc=$?
     fi
 
     if [[ $rc -eq 124 ]]; then
@@ -57,11 +62,15 @@ call_qs() {
 check_instance() {
     local path="$1"
     local label="$2"
+    local display_flag=()
+    if [[ -z "${WAYLAND_DISPLAY:-}" && -z "${DISPLAY:-}" ]]; then
+        display_flag=(--any-display)
+    fi
     local rc=0 out=""
     if command -v timeout >/dev/null 2>&1; then
-        out=$(timeout "$TIMEOUT" quickshell ipc --any-display -p "$path" show 2>&1) || rc=$?
+        out=$(timeout "$TIMEOUT" quickshell ipc "${display_flag[@]}" -p "$path" show 2>&1) || rc=$?
     else
-        out=$(quickshell ipc --any-display -p "$path" show 2>&1) || rc=$?
+        out=$(quickshell ipc "${display_flag[@]}" -p "$path" show 2>&1) || rc=$?
     fi
 
     if [[ $rc -eq 0 ]]; then
@@ -342,6 +351,12 @@ case "$cmd" in
                     echo "Configured mode: $cfg_mode (flag file: $([[ -f "$flag_file" ]] && echo "present" || echo "absent"))"
                     if python3 "$REPO_DIR/scripts/gps-watchdog" --once >/dev/null 2>&1; then
                         r_dir="${XDG_RUNTIME_DIR:-/tmp/gps-$(id -u)}/gps"
+                        if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -n "${WAYLAND_DISPLAY:-}" ]]; then
+                            s_dir=$(python3 "$REPO_DIR/scripts/gps_session.py" validate 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('session_dir',''))" 2>/dev/null || true)
+                            if [[ -n "$s_dir" ]]; then
+                                r_dir="$s_dir"
+                            fi
+                        fi
                         r_mode="observe"
                         if [[ -f "$r_dir/watchdog-mode" ]]; then
                             r_mode=$(cat "$r_dir/watchdog-mode" 2>/dev/null | tr -d '[:space:]')

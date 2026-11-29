@@ -32,7 +32,24 @@ def get_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _resolve_session_safe():
+    if not (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or os.environ.get("WAYLAND_DISPLAY")):
+        return None
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import gps_session
+        return gps_session.resolve_session()
+    except Exception:
+        return False
+
+
 def get_runtime_dir() -> Path:
+    session = _resolve_session_safe()
+    if session is not None and session is not False:
+        import gps_session
+        return gps_session.ensure_session_dir(session)
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime and os.path.isdir(runtime):
         base = Path(runtime) / "gps"
@@ -174,7 +191,23 @@ class GpsWatchdog:
             return False
 
     def _default_find_pid(self, pattern: str) -> Optional[int]:
-        """Find alive process matching pattern for current UID via /proc scanning."""
+        """Find alive process matching pattern strictly within verified compositor session."""
+        session = _resolve_session_safe()
+        if session is False:
+            return None
+        if session is not None:
+            import gps_session
+            if "IslandProduction" in pattern:
+                role = "island"
+            elif "shell" in pattern:
+                role = "shell"
+            elif "gps-device-watcher" in pattern:
+                role = "device_watcher"
+            else:
+                return None
+            found = gps_session.find_owned_pids(session, role)
+            return found[0][0] if found else None
+
         my_uid = os.getuid()
         for pid_str in os.listdir("/proc"):
             if not pid_str.isdigit():
@@ -466,6 +499,21 @@ def get_configured_mode(config_dir: Optional[Path] = None) -> str:
 
 
 def stop_watchdog(runtime_dir: Optional[Path] = None) -> int:
+    if runtime_dir is None:
+        session = _resolve_session_safe()
+        if session is False:
+            print("GPS Watchdog stop refused: invalid or ambiguous compositor session.", file=sys.stderr)
+            return 2
+        if session is not None:
+            import gps_session
+            r_dir = gps_session.ensure_session_dir(session)
+            (r_dir / "watchdog-shutdown.flag").unlink(missing_ok=True)
+            (r_dir / "watchdog-mode").unlink(missing_ok=True)
+            outcome = gps_session.stop_role(session, "watchdog", timeout=3.0)
+            (r_dir / "watchdog.pid").unlink(missing_ok=True)
+            print("GPS Watchdog stopped." if outcome != "none" else "GPS Watchdog is not running.")
+            return 0
+
     r_dir = runtime_dir or get_runtime_dir()
     pid_file = r_dir / "watchdog.pid"
     shutdown_flag = r_dir / "watchdog-shutdown.flag"

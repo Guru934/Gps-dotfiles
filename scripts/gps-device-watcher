@@ -192,61 +192,125 @@ class NetworkPublisher:
 
 
 class NetworkMonitor:
-    """Coalesce signals and fetch each property batch without blocking GLib."""
+    """Coalesce signals and fetch each property batch without blocking GLib.
+
+    Recovery backoff timing:
+    - Signal coalescing uses 100ms to collapse bursty NetworkManager updates.
+    - D-Bus async calls keep the existing 0.35s deadline.
+    - Transient same-owner failures (timeouts, malformed batches) retry with
+      capped exponential backoff: 250ms -> 500ms -> 1000ms -> 2000ms -> 4000ms cap.
+      This recovers promptly from brief stalls while bounding background work
+      when NetworkManager stays unresponsive, and resets to zero timers on
+      healthy completion or owner disappearance.
+    """
+
+    COALESCE_MS = 100
+    RETRY_BASE_MS = 250
+    RETRY_MAX_MS = 4000
 
     def __init__(self, bus, glib, publish):
         self.bus = bus
         self.glib = glib
         self.publish = publish
+        self.generation = 0
         self.serial = 0
         self.pending = 0
+        self.pending_is_retry = False
         self.reading = False
         self.dirty = False
+        self.retry_attempt = 0
+        self.closed = False
 
-    def queue(self):
-        if self.reading:
-            self.dirty = True
-        elif not self.pending:
-            self.pending = self.glib.timeout_add(100, self.refresh)
-
-    def owner_changed(self, _name, _old_owner, new_owner):
-        self.serial += 1
-        self.reading = self.dirty = False
+    def _cancel_pending(self):
         if self.pending:
             self.glib.source_remove(self.pending)
             self.pending = 0
+        self.pending_is_retry = False
+
+    def _retry_delay_ms(self):
+        return min(self.RETRY_MAX_MS, self.RETRY_BASE_MS * (2 ** self.retry_attempt))
+
+    def close(self):
+        self.closed = True
+        self.generation += 1
+        self.serial += 1
+        self.reading = False
+        self.dirty = False
+        self.retry_attempt = 0
+        self._cancel_pending()
+
+    def queue(self):
+        if self.closed:
+            return
+        if self.reading:
+            self.dirty = True
+        elif not self.pending:
+            self.pending_is_retry = False
+            self.pending = self.glib.timeout_add(self.COALESCE_MS, self.refresh)
+        elif self.pending_is_retry:
+            self._cancel_pending()
+            self.pending = self.glib.timeout_add(self.COALESCE_MS, self.refresh)
+
+    def owner_changed(self, _name, _old_owner, new_owner):
+        if self.closed:
+            return
+        self.generation += 1
+        self.serial += 1
+        self.reading = self.dirty = False
+        self.retry_attempt = 0
+        self._cancel_pending()
         self.publish({})
         if new_owner:
             self.queue()
 
-    def refresh(self, retry=False):
+    def refresh(self):
         self.pending = 0
+        self.pending_is_retry = False
+        if self.closed:
+            return self.glib.SOURCE_REMOVE
         self.reading = True
         self.serial += 1
+        generation = self.generation
         serial = self.serial
         properties = {}
         dbus_path = "/org/freedesktop/DBus"
         dbus_name = "org.freedesktop.DBus"
 
-        def finish(state, error=None):
-            if serial != self.serial or not self.reading:
+        def is_current():
+            return (
+                not self.closed
+                and generation == self.generation
+                and serial == self.serial
+                and self.reading
+            )
+
+        def finish(state, retryable=False):
+            if not is_current():
                 return
             self.reading = False
             self.publish(state)
-            if self.dirty:
+            if retryable:
+                delay = self._retry_delay_ms()
+                self.retry_attempt += 1
                 self.dirty = False
-                self.queue()
-            elif error and not retry:
-                self.pending = self.glib.timeout_add(250, self.refresh, True)
+                self.pending_is_retry = True
+                self.pending = self.glib.timeout_add(delay, self.refresh)
+            else:
+                self.retry_attempt = 0
+                if self.dirty:
+                    self.dirty = False
+                    self.queue()
 
         def fail(error):
+            if not is_current():
+                return
             name = getattr(error, "get_dbus_name", lambda: None)()
             finish({}, name not in {"org.freedesktop.DBus.Error.NameHasNoOwner",
                                     "org.freedesktop.DBus.Error.ServiceUnknown"})
 
         def call(destination, path, interface, method, args, done):
             def reply(value):
-                if serial == self.serial and self.reading:
+                if is_current():
                     done(value)
             self.bus.call_async(destination, path, interface, method, "s", args, reply, fail,
                                 timeout=0.35)
@@ -482,56 +546,58 @@ def main() -> int:
             publisher = NetworkPublisher(path)
         except OSError as error:
             print(f"GPS Device Watcher: Cannot open network socket: {error}", file=sys.stderr)
-    if publisher:
-        def accept_client(_fd, _condition):
-            publisher.accept()
+    try:
+        if publisher:
+            def accept_client(_fd, _condition):
+                publisher.accept()
+                return GLib.SOURCE_CONTINUE
+
+            listener = GLib.io_add_watch(publisher.server.fileno(), GLib.PRIORITY_DEFAULT,
+                                         GLib.IO_IN, accept_client)
+            monitor = NetworkMonitor(bus, GLib, publisher.publish)
+            bus.add_signal_receiver(
+                monitor.owner_changed,
+                signal_name="NameOwnerChanged",
+                dbus_interface="org.freedesktop.DBus",
+                bus_name="org.freedesktop.DBus",
+                arg0=NM,
+            )
+            monitor.queue()
+
+        watcher = DeviceWatcher(bus, monitor.queue if monitor else lambda: None)
+        setup_dbus_listeners(watcher, bus)
+
+        loop = GLib.MainLoop()
+
+        def stop_loop(_data):
+            loop.quit()
             return GLib.SOURCE_CONTINUE
 
-        listener = GLib.io_add_watch(publisher.server.fileno(), GLib.PRIORITY_DEFAULT,
-                                     GLib.IO_IN, accept_client)
-        monitor = NetworkMonitor(bus, GLib, publisher.publish)
-        bus.add_signal_receiver(
-            monitor.owner_changed,
-            signal_name="NameOwnerChanged",
-            dbus_interface="org.freedesktop.DBus",
-            bus_name="org.freedesktop.DBus",
-            arg0=NM,
-        )
-        monitor.queue()
+        # GLib dispatches signals inside the loop, including a signal arriving just
+        # before loop.run(). Python signal handlers can be deferred inside GLib.
+        try:
+            from gi.repository import GLibUnix
+        except ImportError:
+            add_signal = GLib.unix_signal_add  # Older PyGObject / GLib
+        else:
+            add_signal = GLibUnix.signal_add
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            add_signal(GLib.PRIORITY_DEFAULT, signum, stop_loop, None)
 
-    watcher = DeviceWatcher(bus, monitor.queue if monitor else lambda: None)
-    setup_dbus_listeners(watcher, bus)
+        def check_parent_alive():
+            if os.getppid() != parent_pid:
+                loop.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
 
-    loop = GLib.MainLoop()
-
-    def stop_loop(_data):
-        loop.quit()
-        return GLib.SOURCE_CONTINUE
-
-    # GLib dispatches signals inside the loop, including a signal arriving just
-    # before loop.run(). Python signal handlers can be deferred inside GLib.
-    try:
-        from gi.repository import GLibUnix
-    except ImportError:
-        add_signal = GLib.unix_signal_add  # Older PyGObject / GLib
-    else:
-        add_signal = GLibUnix.signal_add
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        add_signal(GLib.PRIORITY_DEFAULT, signum, stop_loop, None)
-
-    def check_parent_alive():
-        if os.getppid() != parent_pid:
-            loop.quit()
-            return GLib.SOURCE_REMOVE
-        return GLib.SOURCE_CONTINUE
-
-    # Handle reparenting before signal registration and retain the timer as a
-    # fallback if the kernel notification is unavailable.
-    try:
+        # Handle reparenting before signal registration and retain the timer as a
+        # fallback if the kernel notification is unavailable.
         if check_parent_alive():
             GLib.timeout_add(2500, check_parent_alive)
             loop.run()
     finally:
+        if monitor is not None:
+            monitor.close()
         if listener is not None:
             GLib.source_remove(listener)
         if publisher:

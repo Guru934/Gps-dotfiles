@@ -19,15 +19,20 @@ can rebuild with `--toolchain-snapshot <preserved-build-output>`; the
 runner checks each restored file and symlink against the same lock. The qualified kernel is
 CachyOS LTS 6.18.60-2 with SHA-256
 `c945f7e28e1824bf4fdefbdde244b007399969f18fb9971e3f7b2c90672b5b32`.
-Use the frozen snapshot or qualify an updated toolchain after a distro update. The builder stages only the isolated build disk and gives the
-VM no host shares, devices, or network.
+Use the frozen snapshot or qualify an updated toolchain after a distro update.
+On the post-2026-11-28 host environment (`6.18.65-1-cachyos-lts`, `qt6-base 6.12.1-1.1`),
+the historical `6.18.60-2-cachyos-lts` kernel (`c945f7e2...`) and Qt `6.12.0-5.1`
+toolchain (`6ed3aabf...`) are no longer present; the requalified inputs pin kernel
+`9b87d03d1107d1e6c8336194d460796228beee482cce1e3f2a9dd99d172553af` and toolchain
+`99b13791c0e76bf4837fe73ff92bd81c5f0d9b724094ece037fe2ab348c8f8a7`.
+The builder stages only the isolated build disk and gives the VM no host shares, devices, or network.
 
 From the GPS candidate root, set `QS_SOURCE_GIT` to the path of the local
 upstream mirror. Use a new output directory for each build.
 
 ```sh
 python3 -B tests/fixtures/gps_supervision/island/build/run_build_vm.py \
-  --kernel /usr/lib/modules/6.18.60-2-cachyos-lts/vmlinuz \
+  --kernel /usr/lib/modules/6.18.65-1-cachyos-lts/vmlinuz \
   --source-git "$QS_SOURCE_GIT" \
   --output .snapshots/quickshell-rebuild
 ```

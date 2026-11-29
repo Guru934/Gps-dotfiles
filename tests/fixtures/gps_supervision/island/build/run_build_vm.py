@@ -14,7 +14,7 @@ from record_package import digest, record
 
 HERE = Path(__file__).resolve().parent
 REVISION = "9b0f339b19057f4731bf3b48293307d7ef241671"
-KERNEL = "c945f7e28e1824bf4fdefbdde244b007399969f18fb9971e3f7b2c90672b5b32"
+KERNEL = "9b87d03d1107d1e6c8336194d460796228beee482cce1e3f2a9dd99d172553af"
 PKG_DB = Path("/var/lib/pacman/local")
 SEEDS = """
 bash coreutils tar patch gcc binutils glibc linux-api-headers cmake ninja

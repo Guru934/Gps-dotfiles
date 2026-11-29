@@ -584,81 +584,36 @@ def get_visible_application_window_count() -> int:
 
 
 def get_running_watcher_pid() -> int | None:
-    """Inspect and return verified PID of running wallpaper watcher daemon."""
-    pid_file = get_watcher_pid_file_path()
-    candidate_pid: int | None = None
-    if pid_file.is_file():
-        try:
-            candidate_pid = int(pid_file.read_text(encoding="utf-8").strip())
-        except (ValueError, OSError):
-            candidate_pid = None
-
-    if candidate_pid is not None:
-        proc_dir = Path(f"/proc/{candidate_pid}")
-        if proc_dir.is_dir():
-            try:
-                if proc_dir.stat().st_uid == os.getuid():
-                    cmdline = (proc_dir / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
-                    if ("gps_wallpaper" in cmdline or "gps-wallpaper" in cmdline) and "watch" in cmdline:
-                        return candidate_pid
-            except (OSError, PermissionError):
-                pass
-
-    # Fallback: scan /proc for watcher owned by current user
-    my_uid = os.getuid()
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            if entry.stat().st_uid != my_uid:
-                continue
-            cmdline = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
-            if ("gps_wallpaper" in cmdline or "gps-wallpaper" in cmdline) and "watch" in cmdline:
-                pid = int(entry.name)
-                if pid != os.getpid():
-                    return pid
-        except (OSError, PermissionError, ValueError):
-            continue
-
-    return None
+    """Inspect and return verified PID of running wallpaper watcher daemon in this session."""
+    if not (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("WAYLAND_DISPLAY")):
+        return None
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import gps_session
+        session = gps_session.resolve_session()
+        found = gps_session.find_owned_pids(session, "wallpaper_watcher")
+        return found[0][0] if found else None
+    except Exception:
+        return None
 
 
 def stop_watcher_daemon(timeout: float = 1.5) -> bool:
-    """Safely terminate wallpaper watcher daemon owned by current user."""
-    pid_file = get_watcher_pid_file_path()
-    pid = get_running_watcher_pid()
-
-    if pid is None:
-        if pid_file.is_file():
-            try:
-                pid_file.unlink()
-            except OSError:
-                pass
+    """Safely terminate wallpaper watcher daemon owned by this verified session."""
+    if not (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("WAYLAND_DISPLAY")):
         return True
-
     try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import gps_session
+        session = gps_session.resolve_session()
+        gps_session.stop_role(session, "wallpaper_watcher", timeout=timeout)
+        pid_file = get_watcher_pid_file_path()
+        pid_file.unlink(missing_ok=True)
+    except Exception:
         pass
-
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if not Path(f"/proc/{pid}").is_dir():
-            break
-        time.sleep(0.05)
-
-    if Path(f"/proc/{pid}").is_dir():
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
-
-    if pid_file.is_file():
-        try:
-            pid_file.unlink()
-        except OSError:
-            pass
-
     return True
 
 

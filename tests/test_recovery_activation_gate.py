@@ -54,6 +54,18 @@ class RecoveryActivationGateTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def _isolated_env(self):
+        env = {
+            **os.environ,
+            "HOME": str(self.home_dir),
+            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
+            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
+            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
+        }
+        env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        return env
+
     # -------------------------------------------------------------------------
     # Unit Tests for get_configured_mode()
     # -------------------------------------------------------------------------
@@ -94,12 +106,7 @@ class RecoveryActivationGateTests(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_gps_ipc_watchdog_mode_reporting(self):
         """gps-ipc watchdog mode reports configured and running mode."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-        }
+        env = self._isolated_env()
 
         # 1. Flag absent -> configured observe
         res = subprocess.run([str(GPS_IPC), "watchdog", "mode"], env=env, capture_output=True, text=True)
@@ -116,13 +123,7 @@ class RecoveryActivationGateTests(unittest.TestCase):
 
     def test_gps_ipc_watchdog_enable_and_disable_lifecycle(self):
         """gps-ipc watchdog mode auto/observe toggles flag and manages process."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
-        }
+        env = self._isolated_env()
 
         # 1. Enable auto mode
         res_enable = subprocess.run([str(GPS_IPC), "watchdog", "mode", "auto"], env=env, capture_output=True, text=True)
@@ -147,13 +148,7 @@ class RecoveryActivationGateTests(unittest.TestCase):
 
     def test_gps_ipc_watchdog_start_respects_flag_and_args(self):
         """gps-ipc watchdog start uses observe by default and auto when flag is set."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
-        }
+        env = self._isolated_env()
 
         # Case 1: Flag absent -> start launches observe
         res1 = subprocess.run([str(GPS_IPC), "watchdog", "start"], env=env, capture_output=True, text=True)
@@ -170,13 +165,7 @@ class RecoveryActivationGateTests(unittest.TestCase):
 
     def test_rollback_procedure_completely_restores_observe_mode(self):
         """Verify the exact rollback procedure returns supervisor to observe mode."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
-        }
+        env = self._isolated_env()
 
         # Step 1: Simulate active auto mode
         subprocess.run([str(GPS_IPC), "watchdog", "mode", "auto"], env=env, capture_output=True)

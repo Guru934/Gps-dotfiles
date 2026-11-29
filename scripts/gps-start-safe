@@ -13,11 +13,28 @@ if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
 fi
 STARTUP_LOCK="${LOCK_DIR}/startup.lock"
 
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if ! session_env="$(python3 "$REPO_DIR/scripts/gps_session.py" validate --wait 5.0 --fish-env)"; then
+        echo "GPS startup refused: compositor session identity is invalid or ambiguous." >&2
+        exit 2
+    fi
+    while IFS='=' read -r k v; do
+        if [[ "$k" == "GPS_STARTUP_LOCK" ]]; then
+            STARTUP_LOCK="$v"
+        fi
+    done <<< "$session_env"
+fi
+
 if command -v flock >/dev/null 2>&1 && [ -f "$STARTUP_LOCK" ]; then
     if ! flock -n "$STARTUP_LOCK" -c "true" 2>/dev/null; then
         echo "GPS startup already in progress (startup lock held at $STARTUP_LOCK); skipping duplicate invocation." >&2
         exit 0
     fi
+fi
+
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" || -z "${WAYLAND_DISPLAY:-}" ]]; then
+    echo "GPS startup refused: compositor session identity (HYPRLAND_INSTANCE_SIGNATURE / WAYLAND_DISPLAY) is missing." >&2
+    exit 2
 fi
 
 if ! command -v gdbus >/dev/null 2>&1; then

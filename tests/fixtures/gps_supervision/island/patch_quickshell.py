@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 import sys
 
-ORIGINAL = "3492ebc608458465ce48411a56a23d6dce3f969abbed0470384c1509f6765969"
-QT_DBUS = "5642887aa744ecdc8c05422c7dfd1549c61698bd4a82042f6572c980014319ad"
+ORIGINAL = "d48b179a21673274f42213ef7464c19698751c93ed10ebd9e92b7923b70333f1"
+QT_DBUS = "988913acdda961131ab697ae03f21687af245d1c99a6484c8320b2e34fbff711"
 SOURCE = Path("/usr/bin/quickshell")
 BINARY = Path("/fixture/island/quickshell")
 RETRY_OFFSET = 0x398D00

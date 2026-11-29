@@ -92,15 +92,23 @@ A test-only preload releases the name through the patched probe
 process's original Qt session connection. This verifies ownership loss
 on a live bus. The real Island service receives no preload.
 
-## Phase 3B.4R.1 acceptance
+## Requalified R1 acceptance environment (`qt6-base 6.12.1-1.1`)
 
-Use the preserved clean QuickShell package with a new evidence directory.
+After the 2026-11-28 host upgrade, historical kernel `6.18.60-2-cachyos-lts` and
+`qt6-base 6.12.0-5.1` (`QT_DBUS=5642887a...`, stock `ORIGINAL=3492ebc6...`) are
+no longer installed on the host. R1 requalifies cleanly against:
+
+- Guest & host kernel: `/usr/lib/modules/6.18.65-1-cachyos-lts/vmlinuz` (`9b87d03d1107d1e6c8336194d460796228beee482cce1e3f2a9dd99d172553af`)
+- Upstream QuickShell revision (unchanged): `9b0f339b19057f4731bf3b48293307d7ef241671`
+- Host stock `/usr/bin/quickshell`: `d48b179a21673274f42213ef7464c19698751c93ed10ebd9e92b7923b70333f1`
+- Host `/usr/lib/libQt6DBus.so.6` (`qt6-base 6.12.1-1.1`): `988913acdda961131ab697ae03f21687af245d1c99a6484c8320b2e34fbff711`
 
 ```sh
 python3 -B tests/fixtures/gps_supervision/run_bound_acceptance.py \
-  --kernel /usr/lib/modules/6.18.60-2-cachyos-lts/vmlinuz \
-  --quickshell-package .snapshots/quickshell-build-clean-r8/quickshell-gps-guest.tar \
-  --output .snapshots/phase3b4r1-full
+  --kernel /usr/lib/modules/6.18.65-1-cachyos-lts/vmlinuz \
+  --quickshell-package .snapshots/quickshell-build-r1/quickshell-gps-guest.tar \
+  --output .snapshots/combined-main-island-r1-remediation \
+  --candidate "$(git rev-parse HEAD)"
 ```
 
 The source manifests record the baseline, file hashes and modes, package

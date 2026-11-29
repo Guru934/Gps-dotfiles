@@ -227,6 +227,7 @@ PanelWindow {
     }
 
     IpcHandler {
+        enabled: root.supervisedMain
         target: "gps-main-app-probe"
         function launch() { root.launchFixtureApp() }
         function railState(): string {

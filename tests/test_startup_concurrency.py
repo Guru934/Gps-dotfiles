@@ -39,6 +39,14 @@ class StartupConcurrencyTests(unittest.TestCase):
 
             env = os.environ.copy()
             env["XDG_RUNTIME_DIR"] = str(self.runtime_dir)
+            env["HOME"] = self.temp_dir.name
+            env["XDG_CONFIG_HOME"] = str(Path(self.temp_dir.name) / ".config")
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = ""
+            env["WAYLAND_DISPLAY"] = ""
+            env["HOME"] = self.temp_dir.name
+            env["XDG_CONFIG_HOME"] = str(Path(self.temp_dir.name) / ".config")
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = ""
+            env["WAYLAND_DISPLAY"] = ""
             env.pop("_GPS_STARTUP_LOCKED", None)
 
             res = subprocess.run(
@@ -59,6 +67,10 @@ class StartupConcurrencyTests(unittest.TestCase):
 
             env = os.environ.copy()
             env["XDG_RUNTIME_DIR"] = str(self.runtime_dir)
+            env["HOME"] = self.temp_dir.name
+            env["XDG_CONFIG_HOME"] = str(Path(self.temp_dir.name) / ".config")
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = ""
+            env["WAYLAND_DISPLAY"] = ""
 
             res = subprocess.run(
                 ["bash", str(ROOT / "scripts" / "gps-start-safe")],
