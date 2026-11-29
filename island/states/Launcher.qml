@@ -333,10 +333,22 @@ Item {
         if (commandNames.indexOf(argv[0]) < 0 || argv.some(a => a.length > 120 || /[;&|`$<>\\\n]/.test(a))) return []
         return argv
     }
+    readonly property bool supervised: Quickshell.env("GPS_SUPERVISED_ISLAND") === "1"
+
+    function launchScoped(args) {
+        if (!core.repoRoot) return false
+        Quickshell.execDetached({
+            command: [core.repoRoot + "/scripts/gps-island-app"].concat(args),
+            unbindStdout: false
+        })
+        return true
+    }
+
     function runCommand(src) {
         const argv = commandArgv(src)
-        if (argv.length) Quickshell.execDetached(argv)
-        else return false
+        if (!argv.length) return false
+        if (supervised) return launchScoped(["argv"].concat(argv))
+        Quickshell.execDetached(argv)
         return true
     }
 
@@ -344,10 +356,14 @@ Item {
         if (calc) Quickshell.execDetached(["sh", "-c", "printf '%s' \"$1\" | wl-copy", "sh", calc.text])
     }
 
-    function launchApp(entry) {
+    function launchApp(entry, action, args) {
         if (!entry) return false
         try {
-            entry.execute()
+            if (supervised) {
+                if (!launchScoped(["desktop", entry.id, action || ""].concat(args || []))) return false
+            } else {
+                entry.execute()
+            }
             bump(entry.id)
             return true
         } catch (e) {
@@ -359,6 +375,7 @@ Item {
     function launchWeb(url) {
         if (!url) return false
         try {
+            if (supervised) return launchScoped(["argv", "xdg-open", url])
             Quickshell.execDetached(["xdg-open", url])
             return true
         } catch (e) {
@@ -366,7 +383,7 @@ Item {
         }
     }
 
-    function activate(r) {
+    function activate(r, action, args) {
         if (calc && !r) {
             copyResult()
             core.setLauncher(false)
@@ -375,10 +392,9 @@ Item {
         if (!r) return
 
         if (r.kind === "app") {
-            if (launchApp(r.entry)) {
-                core.setLauncher(false)
-            }
-            return
+            const launched = launchApp(r.entry, action, args)
+            if (launched) core.setLauncher(false)
+            return launched
         }
         if (r.kind === "cmd") {
             if (runCommand(r.cmd)) {

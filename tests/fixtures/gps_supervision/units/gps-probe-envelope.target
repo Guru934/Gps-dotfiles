@@ -1,0 +1,4 @@
+[Unit]
+Description=Fake designated compositor envelope
+Requires=gps-probe-compositor@a.service
+After=gps-probe-compositor@a.service

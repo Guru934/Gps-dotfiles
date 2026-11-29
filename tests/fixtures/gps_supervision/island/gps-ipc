@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+"""Guest read-only Island IPC for the exact admitted Main caller."""
+
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/fixture")
+from control import Manager, Refused, Slot, cgroup, compositor, endpoints, role_unit
+from island_control import READ_ACTIONS, ipc, lease
+
+
+def main():
+    request = sys.argv[1:]
+    arguments = ()
+    if request == ["nightlight", "status"]:
+        method, arguments = "nightlight", ("status",)
+    elif len(request) == 2 and request[0] == "island" and request[1] in READ_ACTIONS:
+        method = request[1]
+    else:
+        raise Refused("guest IPC requires an owner-authorized operation")
+    manager = Manager()
+    with Slot() as slot:
+        state = slot.load()
+        if not state or state["phase"] != "open":
+            raise Refused("GPS Island is unavailable")
+        record = lease(slot, state["ticket"])
+        if not record or record["phase"] != "committed":
+            raise Refused("GPS Island is unavailable")
+    native = manager.properties(role_unit(state["ticket"]), "MainPID", "ControlGroup", "ActiveState")
+    owner = compositor(manager)
+    if (native["ActiveState"] != "active" or native["MainPID"] != str(os.getppid())
+            or native["ControlGroup"] != cgroup() or owner is None or owner != state["owner"]
+            or endpoints(owner, state["sockets"]) != state["sockets"]):
+        raise Refused("caller has no admitted Main invocation")
+    print(ipc(manager, state, method, arguments=arguments))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Refused, OSError, ValueError, subprocess.SubprocessError):
+        sys.exit(3)

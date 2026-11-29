@@ -376,18 +376,40 @@ Item {
     }
 
     function runPower(kind) {
+        if (root.supervisedMain) return
         const cmd = (kind === "suspend") ? "suspend" : "poweroff"
         root.say(cmd + " dispatched to systemd", "info")
         powerProc.command = ["systemctl", cmd]
         powerProc.running = true
     }
 
+    readonly property bool supervisedMain: Quickshell.env("GPS_SUPERVISED_MAIN") === "1"
+
     function reloadShell() {
+        if (root.supervisedMain) {
+            root.say("Use the admitted session controller to restart Main.", "info")
+            return
+        }
         root.say("reloading shell :: run-gps.fish", "info")
         Quickshell.execDetached([root.projectPath ? (root.projectPath + "/scripts/run-gps.fish") : "run-gps.fish"])
     }
 
+    Loader {
+        active: root.supervisedMain
+        sourceComponent: Component {
+            IpcHandler {
+                target: "gps-main-reload-probe"
+                function verify(): string {
+                    if (reloadTile.actionEnabled) return "enabled"
+                    root.reloadShell()
+                    return root.fbText
+                }
+            }
+        }
+    }
+
     function lockScreen() {
+        if (root.supervisedMain) return
         root.say("locking session :: gps-lock", "info")
         Quickshell.execDetached(["sh", "-c", "command -v gps-lock >/dev/null 2>&1 && exec gps-lock || { [ -n \"$GPS_ROOT\" ] && exec \"$GPS_ROOT/scripts/gps-lock\"; }"])
     }
@@ -404,6 +426,7 @@ Item {
     }
 
     function killWine() {
+        if (root.supervisedMain) return
         killProc.running = true
     }
 
@@ -932,15 +955,19 @@ Item {
                         }
 
                         ToolTile {
+                            id: reloadTile
                             Layout.fillWidth: true
                             modelData: {
                                 return {
                                     icon: "cycle",
                                     tint: Theme.accentPrimary,
-                                    title: root.pendingReload ? "CONFIRM RELOAD" : "RELOAD SHELL",
-                                    sub: "run-gps.fish \u00b7 keeps Island running"
+                                    title: root.supervisedMain ? "RELOAD DISABLED"
+                                        : (root.pendingReload ? "CONFIRM RELOAD" : "RELOAD SHELL"),
+                                    sub: root.supervisedMain ? "Use the session controller"
+                                        : "run-gps.fish \u00b7 keeps Island running"
                                 }
                             }
+                            actionEnabled: !root.supervisedMain
                             onTapped: root.tapConfirm("reload")
                         }
                     }

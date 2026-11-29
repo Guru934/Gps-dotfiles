@@ -1,0 +1,5 @@
+[Unit]
+Description=Fixture compositor-death shutdown
+Conflicts=gps-probe-envelope.target
+After=gps-probe-envelope.target
+StopWhenUnneeded=yes

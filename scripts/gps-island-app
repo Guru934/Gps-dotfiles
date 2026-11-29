@@ -1,0 +1,74 @@
+#!/usr/bin/python3
+"""Resolve an Island launch with UWSM and exec only a verified graphical scope."""
+
+import os
+import re
+import subprocess
+import sys
+
+UWSM_MODULES = "/usr/share/uwsm/modules"
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+
+
+def plan(request):
+    # UWSM 0.27.2's app CLI does not expose systemd-run's expansion option.
+    # Reuse its argv builder and make expansion opt-out explicit before exec.
+    sys.path.insert(1, UWSM_MODULES)
+    from uwsm.main import app, entry_parser_by_ids, find_entries
+
+    mode, *arguments = request
+    if mode == "desktop":
+        entry_id, action, *arguments = arguments
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", entry_id) or entry_id.startswith("-"):
+            raise ValueError("Invalid desktop-entry ID")
+        if action and not re.fullmatch(r"[A-Za-z0-9_-]+", action):
+            raise ValueError("Invalid desktop action")
+        desktop_id = entry_id + ".desktop"
+        entries = find_entries("applications", parser=entry_parser_by_ids,
+                               parser_args={"match_entry_id": desktop_id,
+                                            "match_entry_action": action or None})
+        if not entries:
+            raise FileNotFoundError(f"Unavailable desktop entry or action: {desktop_id} {action}")
+        entry = entries[0]
+        if entry.get("DBusActivatable", type="boolean"):
+            raise ValueError(f"D-Bus activation is unsupported in supervised mode: {desktop_id}")
+        selector = entry.filename + (f":{action}" if action else "")
+        arguments.insert(0, selector)
+    elif mode != "argv" or not arguments or arguments[0].startswith("-") or ".desktop" in arguments[0]:
+        raise ValueError("Invalid application launch request")
+
+    commands = app(arguments, terminal=False, slice_name="a", app_unit_type="scope",
+                   app_name="", unit_name="", unit_description="", return_cmdline=True)
+    if commands and isinstance(commands[0], str):
+        commands = [commands]
+    if not commands:
+        raise RuntimeError("UWSM returned no scope command")
+    scoped = []
+    for command in commands:
+        if command[:3] != ["systemd-run", "--user", "--scope"] or "--" not in command:
+            raise RuntimeError("Unexpected UWSM application launch command")
+        options = command[3:command.index("--")]
+        if "--slice=app-graphical.slice" not in options or any(
+                option.startswith("--expand-environment") for option in options):
+            raise RuntimeError("Unexpected UWSM scope options")
+        scoped.append([SYSTEMD_RUN, "--user", "--scope", "--expand-environment=no", *command[3:]])
+    return scoped
+
+
+def main():
+    try:
+        commands = plan(sys.argv[1:])
+        env = {key: value for key, value in os.environ.items()
+               if key not in {"INVOCATION_ID", "GPS_ISLAND_TICKET", "GPS_SUPERVISED_ISLAND"}}
+        if len(commands) == 1:
+            os.execve(SYSTEMD_RUN, commands[0], env)
+        processes = [subprocess.Popen(command, env=env) for command in commands]
+        results = [child.wait() for child in processes]
+        return int(any(results))
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as error:
+        print(f"Island scoped launch refused: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

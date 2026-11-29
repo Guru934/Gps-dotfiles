@@ -1,0 +1,14 @@
+[Unit]
+Description=Guest GPS Island %i
+Requisite=gps-session@%i.service
+BindsTo=gps-session@%i.service
+After=gps-session@%i.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/python3 /fixture/island/launch.py pre %i
+ExecStart=/usr/bin/python3 /fixture/island/launch.py start %i
+Slice=session-gpsmain.slice
+Restart=no
+KillMode=control-group
+TimeoutStopSec=3s

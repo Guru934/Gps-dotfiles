@@ -98,12 +98,12 @@ class LauncherSuperContractTests(unittest.TestCase):
 
     def test_launcher_v2_smart_dismissal_contract(self):
         """Launcher closes on successful launch or web search, but stays open on failed launches."""
-        self.assertIn("function launchApp(entry)", LAUNCHER_QML)
+        self.assertIn("function launchApp(entry, action, args)", LAUNCHER_QML)
         self.assertIn("entry.execute()", LAUNCHER_QML)
         self.assertIn("bump(entry.id)", LAUNCHER_QML)
         self.assertIn("function launchWeb(url)", LAUNCHER_QML)
         self.assertIn("Quickshell.execDetached([\"xdg-open\", url])", LAUNCHER_QML)
-        self.assertIn("if (launchApp(r.entry)) {\n                core.setLauncher(false)\n            }", LAUNCHER_QML)
+        self.assertIn("const launched = launchApp(r.entry, action, args)\n            if (launched) core.setLauncher(false)", LAUNCHER_QML)
         self.assertIn("if (launchWeb(r.url)) {\n                core.setLauncher(false)\n            }", LAUNCHER_QML)
 
     def test_launcher_v2_idle_visibility_contract(self):
