@@ -5,22 +5,14 @@
 # 2. Installs a dedicated PAM stack at /etc/pam.d/hyprlock:
 #
 #      #%PAM-1.0
-#      auth      sufficient  /usr/lib/security/pam_howdy.so   (if present)
 #      auth      include     system-local-login
 #      account   include     system-local-login
 #      password  include     system-local-login
 #      session   include     system-local-login
 #
-#    Howdy (face) runs first and is "sufficient": a match unlocks without the
-#    password. A failure, timeout, missing camera or absent enrolled model all
-#    fall through to this system's standard local-login stack
-#    (system-local-login -> system-login -> system-auth), so the account
-#    password always remains a valid unlock. On systems without
-#    /etc/pam.d/system-local-login the script includes 'login' instead (that
-#    same stack plus an extra pam_nologin check). Nothing is copied out of
-#    system-auth and no rule is weakened: pam_faillock, pam_shells, pam_nologin
-#    and pam_access keep the distribution's behavior. Shared PAM files
-#    (/etc/pam.d/login, system-local-login, system-login, system-auth) are
+#    The account password follows the distribution's local-login policy
+#    (system-local-login -> system-login -> system-auth). On systems without
+#    system-local-login, the script includes login. Shared PAM files are
 #    never modified.
 # 3. Preserves whatever existed before writing:
 #      - the hyprlock package's shipped default (auth include login), and
@@ -30,14 +22,8 @@
 #    (suffix -1, -2, ...).
 # 4. Removes the user-local staged hyprlock from the development phase.
 #
-# Face unlock stays INACTIVE until a Howdy model exists for the user
-# (sudo howdy add). No biometric enrollment is performed by this script.
-#
 # Rollback / precise restore (also printed after every run):
 #   sudo cp -a <backup-file> /etc/pam.d/hyprlock   # exact previous state
-#   sudo pacman -S hyprlock                        # reinstall package default
-#   sudo rm /etc/pam.d/hyprlock                    # hyprlock falls back to /etc/pam.d/su
-#   sudo pacman -Rns hyprlock                      # remove the locker entirely
 #
 # Note: hyprlock's package does not mark /etc/pam.d/hyprlock as a pacman
 # backup file, so a future package upgrade may replace this stack; re-run
@@ -56,8 +42,6 @@ set -euo pipefail
 
 PAM_FILE="/etc/pam.d/hyprlock"
 PAM_HEADER="#%PAM-1.0"
-PAM_MODULE_DIRS=(/usr/lib/security /lib/security)
-HOWDY_CANDIDATES=(/usr/lib/security/pam_howdy.so /lib/security/pam_howdy.so)
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 STACK_ACTION=""
@@ -68,17 +52,6 @@ DRY_RUN=false
 say() { printf '%s\n' "$*"; }
 err() { printf 'ERROR: %s\n' "$*" >&2; }
 die() { err "$*"; exit 1; }
-
-find_howdy_module() {
-    local cand
-    for cand in "${HOWDY_CANDIDATES[@]}"; do
-        if [[ -f $cand ]]; then
-            printf '%s\n' "$cand"
-            return 0
-        fi
-    done
-    return 1
-}
 
 choose_include_target() { # <pam.d-dir> -> stdout
     local pamd="$1"
@@ -93,23 +66,12 @@ choose_include_target() { # <pam.d-dir> -> stdout
     return 1
 }
 
-render_stack() { # <howdy-module-path|""> <include-target> -> stdout
-    local howdy="$1" stack="$2"
+render_stack() { # <include-target> -> stdout
+    local stack="$1"
     printf '%s\n' "$PAM_HEADER"
     printf '%s\n' "# /etc/pam.d/hyprlock - GPS lockscreen PAM stack."
-    printf '%s\n' "# Managed by my-rice/scripts/setup-lockscreen.sh - edit the script, not this file."
-    printf '%s\n' "#"
-    printf '%s\n' "# Face unlock (Howdy) is attempted first and is marked \"sufficient\"."
-    printf '%s\n' "# If it fails, times out, or no model is enrolled, every section"
-    printf '%s\n' "# below falls through to the local-login stack '$stack' -"
-    printf '%s\n' "# the account password always remains a valid unlock:"
-    printf '%s\n' "#   system-local-login -> system-login -> system-auth"
-    printf '%s\n' "# Nothing is copied out of system-auth and no rule is weakened."
-    if [[ -n $howdy ]]; then
-        printf 'auth      sufficient  %s\n' "$howdy"
-    else
-        printf '%s\n' "# pam_howdy.so was not found at setup time - password-only stack."
-    fi
+    printf '%s\n' "# Managed by my-rice/scripts/setup-lockscreen.sh."
+    printf '%s\n' "# Each section uses the system login policy for '$stack'."
     printf 'auth      include     %s\n' "$stack"
     printf 'account   include     %s\n' "$stack"
     printf 'password  include     %s\n' "$stack"
@@ -117,56 +79,15 @@ render_stack() { # <howdy-module-path|""> <include-target> -> stdout
 }
 
 verify_stack() { # <pam-file> <pam.d-dir>; 0 = valid
-    local file="$1" pamd="$2"
-    local line ln=0 type ctrl mod _extra
-    local first_auth="" have_auth=0 have_account=0 have_password=0 have_session=0
-
-    while IFS= read -r line || [[ -n $line ]]; do
-        ln=$((ln + 1))
-        if [[ $ln -eq 1 ]]; then
-            [[ $line == "$PAM_HEADER" ]] || { err "$file:1: first line must be exactly $PAM_HEADER"; return 1; }
-            continue
-        fi
-        [[ -z ${line//[[:space:]]/} ]] && continue
-        [[ $line == \#* ]] && continue
-        read -r type ctrl mod _extra <<<"$line" || true
-        case $type in
-            auth | account | password | session) ;;
-            *) err "$file:$ln: invalid type '$type'"; return 1 ;;
-        esac
-        [[ -n ${ctrl:-} && -n ${mod:-} ]] || { err "$file:$ln: expected type, control and module"; return 1; }
-        case $ctrl in
-            required | requisite | sufficient | optional | include | substack) ;;
-            \[*\]) ;;
-            *) err "$file:$ln: invalid control '$ctrl'"; return 1 ;;
-        esac
-        case $type in
-            auth) have_auth=1 ;;
-            account) have_account=1 ;;
-            password) have_password=1 ;;
-            session) have_session=1 ;;
-        esac
-        if [[ $type == auth ]]; then
-            if [[ $ctrl == sufficient && -n $first_auth ]]; then
-                err "$file:$ln: face-auth (sufficient) must be the first auth rule"
-                return 1
-            fi
-            [[ -n $first_auth ]] || first_auth="$ctrl"
-        fi
-        if [[ $ctrl == include || $ctrl == substack ]]; then
-            [[ -f $pamd/$mod ]] || { err "$file:$ln: include target '$mod' not found under $pamd"; return 1; }
-        elif [[ $mod == /* ]]; then
-            [[ -f $mod ]] || { err "$file:$ln: module '$mod' not found"; return 1; }
-        else
-            local d found=""
-            for d in "${PAM_MODULE_DIRS[@]}"; do [[ -f $d/$mod ]] && found=1; done
-            [[ -n $found ]] || { err "$file:$ln: module '$mod' not found in ${PAM_MODULE_DIRS[*]}"; return 1; }
-        fi
-    done <"$file"
-
-    ((have_auth && have_account && have_password && have_session)) \
-        || { err "$file: stack must define auth, account, password and session rules"; return 1; }
-    return 0
+    local file="$1" pamd="$2" stack
+    stack="$(choose_include_target "$pamd")" || {
+        err "$file: no supported system login stack in $pamd"
+        return 1
+    }
+    cmp -s "$file" <(render_stack "$stack") || {
+        err "$file: expected the GPS PAM stack with all four sections including '$stack'"
+        return 1
+    }
 }
 
 make_backup() { # <file> <desired-path> -> stdout actual path
@@ -221,9 +142,6 @@ main() {
     user_home="$(getent passwd "$user_name" | cut -d: -f6)" || true
     [[ -n $user_home ]] || die "could not resolve home directory for '$user_name'"
 
-    local howdy=""
-    howdy="$(find_howdy_module)" || true
-
     local include_target
     include_target="$(choose_include_target /etc/pam.d)" \
         || die "neither /etc/pam.d/system-local-login nor /etc/pam.d/login exists - unsupported PAM layout"
@@ -231,63 +149,27 @@ main() {
     local content
     content="$(mktemp)"
     trap "rm -f '$content'" EXIT
-    render_stack "$howdy" "$include_target" >"$content"
+    render_stack "$include_target" >"$content"
     verify_stack "$content" /etc/pam.d || die "generated stack failed pre-flight verification (nothing written)"
 
     if [[ $DRY_RUN == true ]]; then
         say "== setup-lockscreen.sh DRY-RUN (0 changes made) =="
-        say "==> [1/4] Current $PAM_FILE"
+        say "==> [1/2] Current $PAM_FILE"
         if [[ -f $PAM_FILE ]]; then
             sed 's/^/      | /' "$PAM_FILE" | head -n 12
         else
             say "    no existing file"
         fi
-        say "==> [2/4] Proposed lockscreen PAM stack ($PAM_FILE)"
+        say "==> [2/2] Proposed lockscreen PAM stack ($PAM_FILE)"
         sed 's/^/      | /' "$content"
-        say "==> [3/4] Howdy enrollment & camera device status"
-        if [[ -f /etc/howdy/config.ini ]]; then
-            local cur_cam
-            cur_cam="$(sed -n 's/^[[:space:]]*device_path[[:space:]]*=[[:space:]]*//p' /etc/howdy/config.ini | head -1 | tr -d ' \r\n')"
-            say "    configured camera: ${cur_cam:-none}"
-            local stable_cam=""
-            for cand in /dev/v4l/by-path/*video-index0; do
-                if [[ -e $cand ]]; then
-                    stable_cam="$cand"
-                    break
-                fi
-            done
-            if [[ -n $stable_cam && "$cur_cam" != "$stable_cam" ]]; then
-                say "    proposed camera update -> $stable_cam"
-            elif [[ -n $stable_cam ]]; then
-                say "    camera path already stable ($stable_cam)"
-            fi
-            if [[ -f "/etc/howdy/models/${user_name}.dat" ]]; then
-                local mcnt
-                mcnt=$(grep -c '"id":' "/etc/howdy/models/${user_name}.dat" 2>/dev/null || echo "1")
-                say "    model for '$user_name': present ($mcnt model(s))"
-            else
-                say "    model for '$user_name': MISSING"
-            fi
-        fi
-        say "==> [4/4] Graphical login (SDDM) PAM stack"
-        if [[ -f /etc/pam.d/sddm ]]; then
-            if grep -q "pam_howdy" /etc/pam.d/sddm; then
-                say "    SDDM face unlock: present in /etc/pam.d/sddm"
-            else
-                say "    SDDM face unlock: missing from /etc/pam.d/sddm"
-            fi
-            if grep -q "system-login" /etc/pam.d/sddm; then
-                say "    SDDM password fallback: preserved (system-login present)"
-            fi
-        fi
         say "DRY-RUN completed: verified configuration, 0 changes made."
         return 0
     fi
 
-    say "==> [1/6] Installing hyprlock from the official repositories"
+    say "==> [1/4] Installing hyprlock from the official repositories"
     pacman -S --needed --noconfirm hyprlock
 
-    say "==> [2/6] Inspecting current $PAM_FILE"
+    say "==> [2/4] Inspecting current $PAM_FILE"
     if [[ -f $PAM_FILE ]]; then
         say "    found existing file (sha256 $(sha256sum "$PAM_FILE" | cut -c1-16)...):"
         sed 's/^/      | /' "$PAM_FILE" | head -n 12
@@ -298,14 +180,8 @@ main() {
         say "    no existing file"
     fi
 
-    say "==> [3/6] Writing lockscreen PAM stack"
-    if [[ -n $howdy ]]; then
-        say "    face unlock via pam_howdy: enabled, inactive until enrolled"
-        say "    module: $howdy (sha256 $(sha256sum "$howdy" | cut -c1-16)...)"
-    else
-        say "    WARNING: pam_howdy.so not found - writing password-only stack"
-    fi
-    say "    password fallback: include $include_target"
+    say "==> [3/4] Writing lockscreen PAM stack"
+    say "    system login policy: include $include_target"
     install_stack "$PAM_FILE" "$content" /etc/pam.d
     case $STACK_ACTION in
         created) say "    wrote $PAM_FILE (no previous file existed)" ;;
@@ -316,53 +192,7 @@ main() {
         unchanged) say "    $PAM_FILE already matches this script - no write, no backup" ;;
     esac
 
-    say "==> [4/6] Howdy enrollment & camera configuration status"
-    if [[ -f /etc/howdy/config.ini ]]; then
-        local cur_cam
-        cur_cam="$(sed -n 's/^[[:space:]]*device_path[[:space:]]*=[[:space:]]*//p' /etc/howdy/config.ini | head -1 | tr -d ' \r\n')"
-        say "    configured camera: ${cur_cam:-none}"
-        local stable_cam=""
-        for cand in /dev/v4l/by-path/*video-index0; do
-            if [[ -e $cand ]]; then
-                stable_cam="$cand"
-                break
-            fi
-        done
-        if [[ -n $stable_cam && "$cur_cam" != "$stable_cam" && -w /etc/howdy/config.ini ]]; then
-            local howdy_bak
-            howdy_bak="$(make_backup "/etc/howdy/config.ini" "/etc/howdy/config.ini.bak-$STAMP")"
-            sed -i -E "s|^([[:space:]]*device_path[[:space:]]*=).*|\1 $stable_cam|" /etc/howdy/config.ini
-            say "    updated /etc/howdy/config.ini device_path -> $stable_cam"
-            say "    backup saved: $howdy_bak"
-        elif [[ -n $stable_cam ]]; then
-            say "    stable by-path camera: active ($stable_cam)"
-        fi
-
-        if [[ -f "/etc/howdy/models/${user_name}.dat" ]]; then
-            local mcnt
-            mcnt=$(grep -c '"id":' "/etc/howdy/models/${user_name}.dat" 2>/dev/null || echo "1")
-            say "    model for '$user_name': present ($mcnt model(s) enrolled)"
-        else
-            say "    model for '$user_name': MISSING - face unlock inactive"
-            say "    enroll manually when ready (interactive, done by you):  sudo howdy add"
-        fi
-    else
-        say "    WARNING: /etc/howdy/config.ini not found - Howdy will decline face auth"
-    fi
-
-    say "==> [5/6] Inspecting graphical login (SDDM) PAM stack"
-    if [[ -f /etc/pam.d/sddm ]]; then
-        if grep -q "pam_howdy" /etc/pam.d/sddm; then
-            say "    SDDM face unlock: present in /etc/pam.d/sddm"
-        else
-            say "    SDDM face unlock: not configured in /etc/pam.d/sddm"
-        fi
-        if grep -q "system-login" /etc/pam.d/sddm; then
-            say "    SDDM password fallback: preserved (system-login present)"
-        fi
-    fi
-
-    say "==> [6/6] Removing user-local staged hyprlock & verifying"
+    say "==> [4/4] Removing user-local staged hyprlock & verifying"
     local staged_dir="$user_home/.local/opt/hyprlock"
     local staged_link="$user_home/.local/bin/hyprlock"
     if [[ -L $staged_link && $(readlink -f -- "$staged_link") == "$staged_dir/bin/hyprlock" ]]; then
@@ -391,19 +221,17 @@ main() {
     if [[ -n $STACK_BACKUP ]]; then
         say "  exact previous state:     sudo cp -a '$STACK_BACKUP' $PAM_FILE"
         say "  (backup taken this run:   $STACK_BACKUP)"
+    elif [[ $STACK_ACTION == created ]]; then
+        say "  no previous $PAM_FILE existed"
     else
-        say "  no previous $PAM_FILE existed - nothing to restore"
-        say "  safe removal:             sudo rm $PAM_FILE"
-        say "                            (hyprlock then uses /etc/pam.d/su)"
+        say "  no change was made on this run"
     fi
-    say "  package default:          sudo pacman -S hyprlock"
-    say "  remove locker:            sudo pacman -Rns hyprlock"
     say "  note: a future hyprlock package upgrade may replace this stack"
     say "        (not a pacman backup file); re-run this script afterwards."
 
     say ""
     say "Done. Test the lock at a safe moment (keep a TTY available):"
-    say "  hyprlock            # lock now; unlock with password (face optional)"
+    say "  hyprlock            # lock now; unlock with password"
     say "  loginctl lock-session"
     say "If a lock ever misbehaves: switch to a TTY and run  pkill -x hyprlock"
 }
@@ -424,26 +252,30 @@ run_self_test() {
         printf '%s\n' "$PAM_HEADER" >"$tmp/pam.d/$stub"
     done
 
-    local content="$tmp/stack" content_nohowdy="$tmp/stack-nohowdy"
-    local include_target="system-local-login"
+    local content="$tmp/stack"
+    local include_target
+    include_target="$(choose_include_target "$tmp/pam.d")"
     local target="$tmp/pam.d/hyprlock"
 
-    render_stack /usr/lib/security/pam_howdy.so "$include_target" >"$content"
-    render_stack "" "$include_target" >"$content_nohowdy"
+    render_stack "$include_target" >"$content"
 
     if [[ $(head -n1 "$content") == "$PAM_HEADER" ]]; then ok "header is exactly $PAM_HEADER"; else no "header is exactly $PAM_HEADER"; fi
-    if [[ $(grep -c "^auth      include     $include_target\$" "$content") -eq 1 ]]; then ok "auth includes $include_target once"; else no "auth includes $include_target once"; fi
-    if [[ $(grep -c -E '^(auth|account|password|session) ' "$content") -eq 5 ]]; then ok "five stacked rules (face + 4 includes)"; else no "five stacked rules"; fi
-    if grep -qxF "auth      sufficient  /usr/lib/security/pam_howdy.so" "$content"; then ok "face rule uses verified absolute path"; else no "face rule uses verified absolute path"; fi
-    if verify_stack "$content" "$tmp/pam.d" 2>/dev/null; then ok "verify accepts howdy stack"; else no "verify accepts howdy stack"; fi
-    if verify_stack "$content_nohowdy" "$tmp/pam.d" 2>/dev/null; then ok "verify accepts password-only stack"; else no "verify accepts password-only stack"; fi
-    if grep -qE '^auth[[:space:]]+sufficient' "$content_nohowdy"; then no "password-only stack has no sufficient rule"; else ok "password-only stack has no sufficient rule"; fi
+    if [[ $(grep -v '^#' "$content") == "$(printf '%s\n' 'auth      include     system-local-login' 'account   include     system-local-login' 'password  include     system-local-login' 'session   include     system-local-login')" ]]; then
+        ok "all four PAM sections include the system login policy"
+    else
+        no "all four PAM sections include the system login policy"
+    fi
+    if verify_stack "$content" "$tmp/pam.d"; then ok "password-only stack verifies"; else no "password-only stack verifies"; fi
 
-    if [[ $(choose_include_target "$tmp/pam.d") == system-local-login ]]; then ok "include target prefers system-local-login"; else no "include target prefers system-local-login"; fi
-    mkdir -p "$tmp/pam-login-only"
+    mkdir -p "$tmp/pam-login-only" "$tmp/pam-empty"
     printf '%s\n' "$PAM_HEADER" >"$tmp/pam-login-only/login"
     if [[ $(choose_include_target "$tmp/pam-login-only") == login ]]; then ok "include target falls back to login"; else no "include target falls back to login"; fi
-    mkdir -p "$tmp/pam-empty"
+    render_stack login >"$tmp/login-stack"
+    if verify_stack "$tmp/login-stack" "$tmp/pam-login-only" && grep -qxF 'auth      include     login' "$tmp/login-stack"; then
+        ok "login fallback stack verifies"
+    else
+        no "login fallback stack verifies"
+    fi
     if choose_include_target "$tmp/pam-empty" >/dev/null 2>&1; then no "missing login stacks rejected"; else ok "missing login stacks rejected"; fi
 
     printf '%s\n' "# PAM configuration file for hyprlock" "auth        include     login" >"$target"
@@ -485,15 +317,25 @@ run_self_test() {
 
     printf 'auth include login\n' >"$tmp/bad1"
     if verify_stack "$tmp/bad1" "$tmp/pam.d" 2>/dev/null; then no "missing header rejected"; else ok "missing header rejected"; fi
+    local legacy="$tmp/pam.d/hyprlock-legacy"
     {
-        printf '%s\n' "$PAM_HEADER"
-        printf '%s\n' "auth      include     login"
-        printf '%s\n' "auth      sufficient  /usr/lib/security/pam_howdy.so"
-        printf '%s\n' "account   include     login"
-        printf '%s\n' "password  include     login"
-        printf '%s\n' "session   include     login"
-    } >"$tmp/bad2"
-    if verify_stack "$tmp/bad2" "$tmp/pam.d" 2>/dev/null; then no "face rule after include rejected"; else ok "face rule after include rejected"; fi
+        head -n1 "$content"
+        printf 'auth      sufficient  %s\n' "$tmp/pam_howdy.so"
+        tail -n +2 "$content"
+    } >"$tmp/legacy-stack"
+    cp "$tmp/legacy-stack" "$legacy"
+    if (install_stack "$legacy" "$tmp/legacy-stack" "$tmp/pam.d") 2>/dev/null || ! cmp -s "$legacy" "$tmp/legacy-stack" || compgen -G "$legacy.bak-*" >/dev/null; then
+        no "unexpected auth module rejected before write"
+    else
+        ok "unexpected auth module rejected before write"
+    fi
+    install_stack "$legacy" "$content" "$tmp/pam.d"
+    if [[ $STACK_ACTION == updated ]] && cmp -s "$STACK_BACKUP" "$tmp/legacy-stack" && cmp -s "$legacy" "$content"; then
+        ok "legacy stack backed up and replaced without Howdy"
+    else
+        no "legacy stack backed up and replaced without Howdy"
+    fi
+
     {
         printf '%s\n' "$PAM_HEADER"
         printf '%s\n' "auth      include     nonexistent-stack"

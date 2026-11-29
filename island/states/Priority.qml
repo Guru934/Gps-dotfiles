@@ -29,7 +29,6 @@ Item {
     // ───────────── fixed design information (not a dump of the real autoMode) ─────────────
     readonly property var priorityRows: [
         { rank: "P0", category: "Critical",  label: "Agent Alert",       tone: "coral", note: "Highest priority; needs attention first" },
-        { rank: "P1", category: "Biometric", label: "Face Lock",         tone: "teal",  note: "Biometric unlock prompt" },
         { rank: "P2", category: "Toast",     label: "Notification",      tone: "amber", note: "Incoming notification toast" },
         { rank: "P3", category: "Transient", label: "OSD Overlay",       tone: "lav",   note: "Brief volume and brightness feedback" },
         { rank: "P4", category: "Hardware",  label: "Charging Power",    tone: "amber", note: "Plug, unplug and low battery events" },

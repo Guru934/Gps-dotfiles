@@ -72,8 +72,7 @@ GPS (Aetheric Shell) is a Wayland desktop environment composed of an isolated du
 - **Display Backlight & Battery**:
   - `brightnessctl` is required for laptop backlight hotkeys.
   - `upower` is queried for battery telemetry; on desktop systems without batteries, battery widgets hide automatically without errors.
-- **Face Unlock (Optional)**:
-  - Howdy face unlock integration via PAM is completely optional. It requires manual enrollment (`sudo howdy add`) and is never configured automatically.
+- **Screen lock (Optional)**. Hyprlock uses the system PAM policy for password authentication. See [lockscreen setup and legacy PAM cleanup](../README.md#48-lockscreen-hyprlock).
 - **Night Warmth (Optional)**:
   - Circadian blue light filters require `hyprsunset` if installed; otherwise the UI displays an honest "unavailable · no backend" status without crashing.
 

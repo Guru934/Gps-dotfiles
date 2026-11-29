@@ -359,7 +359,7 @@ Scope {
     property double focusDeadlineMs: 0
 
     // ───────────── state registry (each state file registers its size here) ─────────────
-    readonly property var stateFiles: ["Idle", "Music", "Charge", "Clip", "Osd", "Alert", "Notify", "Focus", "Dnd", "Launcher", "Privacy", "Control", "FaceLock", "Priority", "Workspace"]
+    readonly property var stateFiles: ["Idle", "Music", "Charge", "Clip", "Osd", "Alert", "Notify", "Focus", "Dnd", "Launcher", "Privacy", "Control", "Priority", "Workspace"]
     property var registry: ({})
     function register(key, item) { const r = Object.assign({}, registry); r[key] = item; registry = r }
     readonly property var cur: registry[mode] || null
