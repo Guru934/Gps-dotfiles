@@ -4,7 +4,7 @@
 Listens on the system D-Bus for:
 - UDisks2: USB and removable storage connect / disconnect
 - BlueZ: Bluetooth device connect / disconnect
-- NetworkManager: Wi-Fi connect / disconnect
+- NetworkManager: Wi-Fi events and the shared active transport snapshot
 
 Outputs one JSON line per event to stdout for Quickshell consumption:
   {"type": "usb", "action": "connected", "name": "SanDisk 3.2Gen1"}
@@ -29,6 +29,81 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
 
+NM = "org.freedesktop.NetworkManager"
+NM_PATH = "/org/freedesktop/NetworkManager"
+NM_ACTIVE = NM + ".Connection.Active"
+NM_DEVICE = NM + ".Device"
+NM_PROPERTIES = {
+    NM: {"ActiveConnections", "PrimaryConnection", "State", "Connectivity", "WirelessEnabled"},
+    NM_ACTIVE: {"State", "Id", "Devices", "Default", "Default6"},
+    NM_DEVICE: {"Interface"},
+}
+
+
+def is_android_tether(interface: str, driver: str, sysfs: Path) -> bool:
+    if driver not in {"rndis_host", "cdc_ncm", "cdc_ether"}:
+        return False
+    if not interface or interface in {".", ".."} or "/" in interface:
+        return False
+    try:
+        usb_interface = (sysfs / interface / "device").resolve(strict=True)
+        if (usb_interface / "subsystem").resolve().name != "usb":
+            return False
+        # ADB's USB class/subclass/protocol identifies an Android gadget.
+        # The driver alone also matches generic docks and USB adapters.
+        for descriptor in usb_interface.parent.glob("*/bInterfaceClass"):
+            if descriptor.read_text().strip() != "ff":
+                continue
+            companion = descriptor.parent
+            if ((companion / "bInterfaceSubClass").read_text().strip() == "42"
+                    and (companion / "bInterfaceProtocol").read_text().strip() == "01"):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def read_network_state(get_properties, sysfs: Path = Path("/sys/class/net")) -> dict:
+    manager = get_properties(NM_PATH, NM)
+    primary = manager["PrimaryConnection"]
+    links = []
+    transports = {"802-11-wireless": "wifi", "802-3-ethernet": "ethernet"}
+    for path in manager["ActiveConnections"]:
+        active = get_properties(path, NM_ACTIVE)
+        transport = transports.get(active["Type"])
+        if active["State"] != 2 or not transport:
+            continue
+        for device_path in active["Devices"]:
+            device = get_properties(device_path, NM_DEVICE)
+            interface = str(device["Interface"])
+            kind = transport
+            if transport == "ethernet" and is_android_tether(interface, device.get("Driver", ""), sysfs):
+                kind = "usb"
+            link = {"type": kind, "name": str(active["Id"]), "interface": interface}
+            # NM's primary can be a VPN or another virtual device. In that
+            # case prefer the physical connection owning a default route.
+            priority = (path != primary, not active.get("Default"), not active.get("Default6"), interface)
+            links.append((priority, link))
+
+    connectivity = {1: "none", 2: "portal", 3: "limited", 4: "full"}
+    return {
+        "available": bool(links) or manager["State"] in (10, 20, 50, 60, 70),
+        "disconnected": not links and manager["State"] in (10, 20),
+        "connectivity": connectivity.get(manager.get("Connectivity"), "unknown"),
+        "wifiEnabled": bool(manager["WirelessEnabled"]),
+        "connections": [link for _, link in sorted(links, key=lambda entry: entry[0])],
+    }
+
+
+def publish_network_state(path: Path, state: dict) -> None:
+    temp = path.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        temp.write_text(json.dumps(state) + "\n", encoding="utf-8")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def emit_event(event_type: str, action: str, name: str, extra: Optional[Dict[str, Any]] = None) -> None:
     payload = {
         "type": event_type,
@@ -41,8 +116,9 @@ def emit_event(event_type: str, action: str, name: str, extra: Optional[Dict[str
 
 
 class DeviceWatcher:
-    def __init__(self, bus: Any = None):
+    def __init__(self, bus: Any = None, refresh_network=lambda: None):
         self.bus = bus
+        self.refresh_network = refresh_network
         self.known_drives: Dict[str, str] = {}
         self.known_bt: Dict[str, str] = {}
         self.active_wifi: str = ""
@@ -99,7 +175,9 @@ class DeviceWatcher:
         emit_event("bluetooth", action, name, {"path": path_str})
 
     def handle_nm_properties(self, interface: str, changed: Dict[str, Any], invalidated: list[str], path: str) -> None:
-        if interface == "org.freedesktop.NetworkManager.Connection.Active":
+        if NM_PROPERTIES.get(interface, set()).intersection((*changed, *invalidated)):
+            self.refresh_network()
+        if interface == NM_ACTIVE:
             if "State" in changed:
                 state = int(changed["State"])
                 conn_type = str(changed.get("Type", ""))
@@ -145,8 +223,15 @@ def setup_dbus_listeners(watcher: DeviceWatcher, bus: Any) -> None:
         watcher.handle_nm_properties,
         signal_name="PropertiesChanged",
         dbus_interface="org.freedesktop.DBus.Properties",
-        bus_name="org.freedesktop.NetworkManager",
+        bus_name=NM,
         path_keyword="path",
+    )
+    bus.add_signal_receiver(
+        lambda *_: watcher.refresh_network(),
+        signal_name="NameOwnerChanged",
+        dbus_interface="org.freedesktop.DBus",
+        bus_name="org.freedesktop.DBus",
+        arg0=NM,
     )
 
 
@@ -288,8 +373,49 @@ def main() -> int:
     pid_file = Path(args.pid_file) if args.pid_file else get_default_pid_file()
     acquire_or_replace_pid_file(pid_file)
 
-    watcher = DeviceWatcher(bus)
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    network_file = (Path(runtime_dir) / "gps-network-state.json"
+                    if not args.pid_file and runtime_dir and os.path.isdir(runtime_dir)
+                    else pid_file.with_name("network-state.json"))
+    pending_refresh = 0
+    last_state = None
+
+    def refresh_network(retry):
+        nonlocal pending_refresh, last_state
+        pending_refresh = 0
+        try:
+            owner = bus.get_name_owner(NM)
+
+            def get_properties(path, interface):
+                proxy = bus.get_object(owner, path, introspect=False)
+                return dbus.Interface(proxy, "org.freedesktop.DBus.Properties").GetAll(interface, timeout=0.5)
+
+            state = read_network_state(get_properties)
+        except dbus.DBusException as e:
+            state = {}
+            # NM can replace an active object or briefly time out mid-read.
+            # Missing service is handled by NameOwnerChanged without polling.
+            if not retry and e.get_dbus_name() not in {
+                "org.freedesktop.DBus.Error.NameHasNoOwner",
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+            }:
+                pending_refresh = GLib.timeout_add(250, refresh_network, True)
+        if state != last_state:
+            try:
+                publish_network_state(network_file, state)
+                last_state = state
+            except OSError as e:
+                print(f"GPS Device Watcher: Cannot publish network state: {e}", file=sys.stderr)
+        return GLib.SOURCE_REMOVE
+
+    def queue_network_refresh():
+        nonlocal pending_refresh
+        if not pending_refresh:
+            pending_refresh = GLib.timeout_add(100, refresh_network, False)
+
+    watcher = DeviceWatcher(bus, queue_network_refresh)
     setup_dbus_listeners(watcher, bus)
+    queue_network_refresh()
 
     loop = GLib.MainLoop()
     setup_parent_death_monitoring(loop)
@@ -305,6 +431,11 @@ def main() -> int:
     except (KeyboardInterrupt, SystemExit):
         pass
     finally:
+        try:
+            if pid_file.read_text().strip() == str(os.getpid()):
+                network_file.unlink(missing_ok=True)
+        except OSError:
+            pass
         cleanup_pid_file(pid_file)
 
     return 0

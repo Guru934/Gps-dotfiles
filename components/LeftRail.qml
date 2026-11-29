@@ -3,6 +3,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import Quickshell.Services.Pipewire
+import Quickshell.Services.Mpris
 import Quickshell.Services.UPower
 import Quickshell.Services.SystemTray
 import QtQuick
@@ -108,16 +109,19 @@ PanelWindow {
         }
     }
 
-    // Live Clock State
-    property string hoursText: Qt.formatTime(new Date(), "HH")
-    property string minutesText: Qt.formatTime(new Date(), "mm")
-    property string dateTooltip: Qt.formatDate(new Date(), "dddd, dd MMM yyyy")
-    property bool colonVisible: true
-
-    // Live Hardware & Connectivity States
-    readonly property bool wifiEnabled: root.hub ? root.hub.wifiEnabled : false
-    readonly property bool wifiConnected: root.hub ? root.hub.wifiConnected : false
-    readonly property string wifiSsid: root.hub ? root.hub.netName : "Unavailable"
+    readonly property string networkGlyph: {
+        const link = NetworkStatus.preferred
+        if (!link) return NetworkStatus.disconnected ? "󰈂" : "󰋗"
+        if (link.type === "usb") return "󰕓"
+        if (link.type === "ethernet") return "󰈀"
+        const wifi = root.hub ? root.hub.wifiStatus : null
+        const signal = wifi && wifi.device === link.interface ? wifi.signalStrength : 0
+        if (signal <= 0) return "󰖩"
+        if (signal <= 0.25) return "󰤟"
+        if (signal <= 0.50) return "󰤢"
+        if (signal <= 0.75) return "󰤥"
+        return "󰤨"
+    }
 
     readonly property bool btAvailable: root.hub ? root.hub.btAvailable : false
     readonly property bool btEnabled: root.hub ? root.hub.btPowered : false
@@ -257,20 +261,6 @@ PanelWindow {
         if (!root.audioReady) sysPollProc.running = true
     }
 
-    Timer {
-        interval: 1000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
-            const now = new Date()
-            root.hoursText = Qt.formatTime(now, "HH")
-            root.minutesText = Qt.formatTime(now, "mm")
-            root.dateTooltip = Qt.formatDate(now, "dddd, dd MMM yyyy")
-            root.colonVisible = !root.colonVisible
-        }
-    }
-
     function parseSystemState(raw) {
         if (!raw) return
         const lines = raw.trim().split("\n")
@@ -351,6 +341,13 @@ PanelWindow {
         border.width: root.isSplit ? 0 : 1
         border.color: root.isSplit ? "transparent" : root.glassBorderColor
 
+        // Keep the clock readable by sharing the remaining height between
+        // the two docks. In compact layouts shrink the lower dock first.
+        readonly property int dockGap: Theme.spacingSm
+        readonly property int dockRoom: Math.max(0, height - centerControls.implicitHeight
+            - midPodCol.spacing - 3 * Theme.spacingLg - 2 * dockGap
+            - Math.min(Theme.scaled(64), Math.floor(height / 5)))
+
         Behavior on color { ColorAnimation { duration: Theme.animDuration } }
         Behavior on border.color { ColorAnimation { duration: Theme.animDuration } }
 
@@ -360,7 +357,7 @@ PanelWindow {
         Rectangle {
             id: topCapsule
             width: root.railWidth
-            height: topSection.implicitHeight + Theme.spacingLg
+            height: Math.floor(topSection.implicitHeight * topSection.scale) + Theme.spacingLg
             anchors {
                 top: parent.top
                 horizontalCenter: parent.horizontalCenter
@@ -375,6 +372,9 @@ PanelWindow {
 
             Column {
                 id: topSection
+                transformOrigin: Item.Top
+                scale: Math.min(1, railBg.dockRoom
+                    / Math.max(1, implicitHeight + 0.65 * lowerSection.implicitHeight))
                 anchors {
                     top: parent.top
                 topMargin: Theme.spacingSm
@@ -398,7 +398,7 @@ PanelWindow {
         }
 
         // ====================================================================
-        // 2. CENTER CAPSULE: Vertically Centered Media Equalizer & Capture Pod
+        // 2. CENTER CAPSULE: Clock, Media Equalizer & Capture Pod
         // ====================================================================
         Rectangle {
             id: midCapsule
@@ -414,13 +414,14 @@ PanelWindow {
                 ? (root.mediaPlaying ? Theme.brandAccent : (midHover.hovered ? Theme.accentSecondary : root.glassBorderColor))
                 : "transparent"
 
-            readonly property int minGap: 8
+            readonly property int clockRoom: btmCapsule.y - topCapsule.height
+                - centerControls.implicitHeight - midPodCol.spacing - Theme.spacingLg - 2 * railBg.dockGap
+
             y: {
-                const topEnd = topCapsule.y + topCapsule.height
-                const btmStart = btmCapsule.y
-                const available = btmStart - topEnd
-                if (available <= height) return topEnd
-                return topEnd + Math.round((available - height) / 2)
+                const first = topCapsule.y + topCapsule.height + railBg.dockGap
+                const last = btmCapsule.y - height - railBg.dockGap
+                // Split the space left after reserving both minimum gaps.
+                return Math.max(first, Math.round((first + last) / 2))
             }
 
             Behavior on color { ColorAnimation { duration: Theme.animDuration } }
@@ -449,9 +450,23 @@ PanelWindow {
                 HoverHandler { id: midPodHover }
             }
 
+            Column {
+                id: midPodCol
+                anchors.centerIn: parent
+                spacing: Theme.spacingXs
+
+                RailClock {
+                    id: centerClock
+                    width: Math.min(Theme.railControlSize + Theme.spacingXs, midCapsule.width)
+                    height: Math.max(1, Math.min(Theme.scaled(78), midCapsule.clockRoom))
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    onTooltipEntered: root.showRailTooltip(dateTooltip, centerClock)
+                    onTooltipExited: root.hideRailTooltip()
+                }
+
                 Column {
-                    id: midPodCol
-                    anchors.centerIn: parent
+                    id: centerControls
+                    anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 4
 
                     // 5-Bar Media Equalizer (Animates when mediaPlaying === true)
@@ -603,15 +618,16 @@ PanelWindow {
                         }
                     }
                 }
+            }
         }
 
         // ====================================================================
-        // 3. BOTTOM CAPSULE: System Dock + Audio/Bri + Clock + Battery + Power
+        // 3. BOTTOM CAPSULE: System Dock + Audio/Bri + Battery + Power
         // ====================================================================
         Rectangle {
             id: btmCapsule
             width: root.railWidth
-            height: lowerSection.implicitHeight + Theme.spacingLg
+            height: Math.floor(lowerSection.implicitHeight * lowerSection.scale) + Theme.spacingLg
             anchors {
                 bottom: parent.bottom
                 horizontalCenter: parent.horizontalCenter
@@ -626,6 +642,9 @@ PanelWindow {
 
             Column {
                 id: lowerSection
+                transformOrigin: Item.Bottom
+                scale: Math.min(1, Math.max(0, railBg.dockRoom - topSection.implicitHeight * topSection.scale)
+                    / Math.max(1, implicitHeight))
                 anchors {
                     bottom: parent.bottom
                     bottomMargin: Theme.spacingSm
@@ -651,15 +670,21 @@ PanelWindow {
                     anchors.centerIn: parent
                     spacing: 3
 
-                    // Wi-Fi Button
+                    // Preferred network transport
                     RailButton {
                         id: wifiBtn
-                        glyph: root.wifiConnected ? "󰖩" : "󰖪"
-                        iconColor: root.wifiConnected ? Theme.brandAccent : Theme.statusDanger
-                        accentColor: root.wifiConnected ? Theme.brandAccent : Theme.statusDanger
-                        tooltip: "Wi-Fi: " + root.wifiSsid
+                        glyph: root.networkGlyph
+                        iconColor: NetworkStatus.preferred ? Theme.brandAccent
+                            : (NetworkStatus.disconnected ? Theme.statusDanger : Theme.textMuted)
+                        accentColor: iconColor
+                        tooltip: NetworkStatus.tooltip
+                        onTooltipChanged: {
+                            if (hovered && (root.railTooltipVisible || railTooltipTimer.running))
+                                root.railTooltipText = tooltip
+                        }
                         onClicked: {
-                            if (root.hub) root.hub.openPopup("wifi", wifiBtn.mapToItem(railBg, 16, 12).y)
+                            root.hideRailTooltip()
+                            if (root.hub) root.hub.openPopup("wifi", wifiBtn.mapToItem(railBg, wifiBtn.width / 2, wifiBtn.height / 2).y)
                         }
                     }
 
@@ -806,74 +831,6 @@ PanelWindow {
                             "settings",
                             "toggle"
                         ])
-                    }
-                }
-            }
-
-            // Live Digital Clock Pill (compact stacked)
-            Rectangle {
-                id: clockPill
-                width: Theme.railControlSize
-                height: clockInner.implicitHeight + Theme.spacingSm
-                radius: 8
-                color: clockMouse.containsMouse
-                    ? Qt.rgba(Theme.cardHover.r, Theme.cardHover.g, Theme.cardHover.b, 0.55)
-                    : Qt.rgba(Theme.card.r, Theme.card.g, Theme.card.b, 0.45)
-                border.width: 1
-                border.color: clockMouse.containsMouse
-                    ? Theme.brandAccent
-                    : Qt.rgba(Theme.border.r, Theme.border.g, Theme.border.b, 0.50)
-                anchors.horizontalCenter: parent.horizontalCenter
-
-
-                Behavior on color { ColorAnimation { duration: Theme.animDuration } }
-                Behavior on border.color { ColorAnimation { duration: Theme.animDuration } }
-
-                Column {
-                    id: clockInner
-                    anchors.centerIn: parent
-                    spacing: 0
-
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.hoursText
-                        color: Theme.textMain
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.scaled(9)
-                        font.bold: true
-                    }
-
-                    Rectangle {
-                        width: 3
-                        height: 3
-                        radius: 1.5
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        color: Theme.brandAccent
-                        opacity: root.colonVisible ? 1.0 : 0.25
-                        Behavior on opacity { NumberAnimation { duration: 250 } }
-                    }
-
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.minutesText
-                        color: Theme.brandAccent
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.scaled(9)
-                        font.bold: true
-                    }
-                }
-
-                MouseArea {
-                    id: clockMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.showRailTooltip(root.dateTooltip + " · Click for calendar", clockPill)
-                    onExited: root.hideRailTooltip()
-                    onClicked: {
-                        if (root.hub && root.hub.openPopup) {
-                            root.hub.openPopup("clock", clockPill.mapToItem(railBg, 16, 12).y)
-                        }
                     }
                 }
             }
@@ -1231,6 +1188,7 @@ PanelWindow {
         id: button
         property string glyph: "•"
         property string tooltip: ""
+        readonly property bool hovered: mouse.containsMouse
         property color accentColor: Theme.brandAccent
         property color iconColor: Theme.textMain
         property string sublabel: ""
