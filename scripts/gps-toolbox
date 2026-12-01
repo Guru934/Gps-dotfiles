@@ -26,6 +26,15 @@ MAX_HISTORY_ENTRIES = 5000
 VALID_ITEM_TYPES = {"bookmark", "note", "snippet"}
 VALID_TRUST_LEVELS = {"", "reviewed", "needs-review", "restricted"}
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-.:]{0,63}\Z")
+GATED_REMOTE_SOURCES = frozenset({"assistant", "maya-phone"})
+
+
+def _source_trigger(source: str) -> str:
+    if source == "maya-phone":
+        return "MayaPhone"
+    if source == "assistant":
+        return "Assistant"
+    return "Manual"
 
 
 def get_repo_root() -> Path:
@@ -546,7 +555,7 @@ def execute_action(
     actions = whitelist.get("actions", {})
 
     def _log_blocked(reason: str) -> None:
-        if source == "assistant":
+        if source in GATED_REMOTE_SOURCES:
             ts_ms = int(time.time() * 1000)
             name_val = action_def.get("name", action_id) if action_id in actions else action_id
             cat_val = action_def.get("category", "Desktop") if action_id in actions else "Desktop"
@@ -554,13 +563,13 @@ def execute_action(
                 "id": f"evt_{ts_ms}",
                 "ts": ts_ms,
                 "name": name_val,
-                "trigger": "Assistant",
-                "source": "assistant",
+                "trigger": _source_trigger(source),
+                "source": source,
                 "result": "blocked",
                 "duration": "0.00s",
                 "category": cat_val,
                 "automation": automation,
-                "details": f"via assistant: {reason}",
+                "details": f"via {source}: {reason}",
             }
             append_history_event(evt)
 
@@ -570,13 +579,13 @@ def execute_action(
         return False, {"ok": False, "error": err}
 
     action_def = actions[action_id]
-    if source == "assistant":
+    if source in GATED_REMOTE_SOURCES:
         if not bool(action_def.get("assistant_allowed", False)):
-            err = f"Action '{action_id}' is not permitted for assistant execution."
+            err = f"Action '{action_id}' is not permitted for {source} execution."
             is_power = action_id in ("suspend", "reboot", "shutdown") or str(action_def.get("risk", "")).lower() == "destructive" or str(action_def.get("category", "")).lower() == "power"
-            _log_blocked("power action not permitted" if is_power else "action not permitted for assistant")
+            _log_blocked("power action not permitted" if is_power else f"action not permitted for {source}")
             return False, {"ok": False, "error": err, "assistant_rejected": True}
-        trigger = "Assistant"
+        trigger = _source_trigger(source)
 
     if tainted and not bool(action_def.get("ui_only", False)):
         err = f"Action '{action_id}' is blocked: session is tainted by untrusted content and action is not ui_only."
@@ -590,7 +599,7 @@ def execute_action(
 
     resolved_params = dict(params or {})
     param_schema = action_def.get("param_schema", {})
-    if source == "assistant":
+    if source in GATED_REMOTE_SOURCES:
         for k in resolved_params:
             if k not in param_schema:
                 err = f"Unknown parameter '{k}' provided for action '{action_id}'."
@@ -620,7 +629,7 @@ def execute_action(
         exec_args.append(s)
 
     is_destructive = bool(action_def.get("destructive", False) or action_def.get("confirm", False))
-    if source == "assistant":
+    if source in GATED_REMOTE_SOURCES:
         is_confirmed = bool(confirmed)
     else:
         is_confirmed = bool(confirmed or resolved_params.get("confirmed", False))
@@ -635,7 +644,7 @@ def execute_action(
     details_prefix = "[Dry-Run] " if dry_run else ""
     if dry_run:
         duration_str = "0.00s"
-        details_str = f"via assistant: {details_prefix}{' '.join(exec_args)}" if source == "assistant" else f"{details_prefix}{' '.join(exec_args)}"
+        details_str = f"via {source}: {details_prefix}{' '.join(exec_args)}" if source in GATED_REMOTE_SOURCES else f"{details_prefix}{' '.join(exec_args)}"
         event = {
             "id": f"evt_{timestamp_ms}",
             "ts": timestamp_ms,
@@ -686,7 +695,7 @@ def execute_action(
     duration_str = f"{duration:.2f}s"
     result_status = "completed" if returncode == 0 else "failed"
 
-    details_str = f"via assistant: {' '.join(exec_args)}" if source == "assistant" else " ".join(exec_args)
+    details_str = f"via {source}: {' '.join(exec_args)}" if source in GATED_REMOTE_SOURCES else " ".join(exec_args)
     if returncode != 0:
         details_str += f" (exit {returncode})"
 
@@ -731,7 +740,7 @@ def cmd_action_run(args: argparse.Namespace) -> int:
             return 1
 
     source = str(getattr(args, "source", "manual") or "manual").strip().lower()
-    trigger = "Assistant" if source == "assistant" else "Manual"
+    trigger = _source_trigger(source)
 
     ok, res = execute_action(
         action_id=args.action_id,
@@ -753,7 +762,7 @@ def cmd_action_log_blocked(args: argparse.Namespace) -> int:
     action_id = str(args.action_id).strip()
     reason = str(getattr(args, "reason", "blocked") or "blocked").strip()
     source = str(getattr(args, "source", "assistant") or "assistant").strip().lower()
-    trigger = "Assistant" if source == "assistant" else "Manual"
+    trigger = _source_trigger(source)
     whitelist = load_action_whitelist()
     actions = whitelist.get("actions", {})
     action_def = actions.get(action_id, {})
@@ -771,7 +780,7 @@ def cmd_action_log_blocked(args: argparse.Namespace) -> int:
         "duration": "0.00s",
         "category": category,
         "automation": "",
-        "details": f"via assistant: {reason}" if source == "assistant" else reason,
+        "details": f"via {source}: {reason}" if source in GATED_REMOTE_SOURCES else reason,
     }
     append_history_event(event)
     sys.stdout.write(json.dumps({"ok": True, "action": action_id, "result": "blocked", "event": event}, ensure_ascii=False) + "\n")

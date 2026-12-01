@@ -141,6 +141,21 @@ class ToolboxActionsTests(unittest.TestCase):
         self.assertIn("availableActionIds: backend.availableActionIds", TOOLBOX_WIN)
         self.assertIn("activityEvents: backend.activityEvents", TOOLBOX_WIN)
 
+    def test_maya_phone_source_enforces_assistant_allowed_gate(self):
+        """Verifies --source maya-phone enforces assistant_allowed and logs source."""
+        res_blocked = self.run_cli("action", "run", "suspend", "--dry-run", "--confirmed", "--source", "maya-phone")
+        self.assertNotEqual(res_blocked.returncode, 0)
+        data_blocked = json.loads(res_blocked.stdout)
+        self.assertFalse(data_blocked.get("ok"))
+        self.assertTrue(data_blocked.get("assistant_rejected"))
+
+        res_ok = self.run_cli("action", "run", "open_terminal", "--dry-run", "--source", "maya-phone")
+        self.assertEqual(res_ok.returncode, 0)
+        data_ok = json.loads(res_ok.stdout)
+        self.assertTrue(data_ok.get("ok"))
+        self.assertEqual(data_ok["event"]["source"], "maya-phone")
+        self.assertEqual(data_ok["event"]["trigger"], "MayaPhone")
+
 
 if __name__ == "__main__":
     unittest.main()
