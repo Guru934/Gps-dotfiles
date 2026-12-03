@@ -18,6 +18,7 @@
       "category": "Applications",
       "purpose": "Opens a new Kitty terminal emulator window.",
       "executable": ["kitty"],
+      "detach": true,
       "confirm": false,
       "destructive": false,
       "risk": "safe",
@@ -387,7 +388,7 @@
       "risk": "safe",
       "assistant_allowed": true,
       "ui_only": true,
-      "timeout": 5
+      "timeout": 8
     },
     "wallpaper_prev": {
       "name": "Previous Wallpaper",
@@ -399,7 +400,7 @@
       "risk": "safe",
       "assistant_allowed": true,
       "ui_only": true,
-      "timeout": 5
+      "timeout": 8
     }
   }
 }

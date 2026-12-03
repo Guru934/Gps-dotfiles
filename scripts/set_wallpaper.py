@@ -166,7 +166,7 @@ def atomic_write(target_path: Path | str, content: str) -> None:
 
 def ensure_awww_daemon() -> bool:
     """Ensure awww-daemon is running."""
-    if shutil.which("awww") is None:
+    if not os.environ.get("WAYLAND_DISPLAY") or shutil.which("awww") is None:
         return False
     try:
         check = subprocess.run(["awww", "query"], capture_output=True, text=True, timeout=2)

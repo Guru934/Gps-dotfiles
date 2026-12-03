@@ -669,21 +669,45 @@ def execute_action(
         return True, res
 
     timeout = int(action_def.get("timeout", 10))
+    detach = bool(action_def.get("detach", False))
     stdout_text = ""
     stderr_text = ""
     returncode = 0
     try:
-        proc = subprocess.run(
-            exec_args,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            start_new_session=True,
-        )
-        returncode = proc.returncode
-        stdout_text = proc.stdout.strip()
-        stderr_text = proc.stderr.strip()
+        if detach:
+            import tempfile
+
+            with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as err_file:
+                proc = subprocess.Popen(
+                    exec_args,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_file,
+                    start_new_session=True,
+                )
+                for _ in range(5):
+                    polled = proc.poll()
+                    if polled is not None:
+                        returncode = polled
+                        break
+                    time.sleep(0.05)
+                else:
+                    returncode = 0
+                if returncode != 0:
+                    err_file.seek(0)
+                    stderr_text = err_file.read(2048).strip()
+        else:
+            proc = subprocess.run(
+                exec_args,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                start_new_session=True,
+            )
+            returncode = proc.returncode
+            stdout_text = proc.stdout.strip()
+            stderr_text = proc.stderr.strip()
     except subprocess.TimeoutExpired:
         returncode = 124
         stderr_text = f"Action timed out after {timeout} seconds."

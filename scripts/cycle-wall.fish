@@ -1,4 +1,9 @@
 #!/usr/bin/env fish
+if not set -q WAYLAND_DISPLAY; or test -z "$WAYLAND_DISPLAY"
+    echo "WAYLAND_DISPLAY not set; cannot switch wallpaper without active Wayland session." >&2
+    exit 1
+end
+
 if not pgrep -x awww-daemon >/dev/null
     nohup awww-daemon >/dev/null 2>&1 &
     disown

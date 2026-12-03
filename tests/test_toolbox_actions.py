@@ -156,6 +156,72 @@ class ToolboxActionsTests(unittest.TestCase):
         self.assertEqual(data_ok["event"]["source"], "maya-phone")
         self.assertEqual(data_ok["event"]["trigger"], "MayaPhone")
 
+    def test_detach_action_returns_immediately_and_surfaces_early_failure(self):
+        """Verifies detach=true actions do not time out waiting on long-lived GUI processes, while catching immediate failures."""
+        import time
+
+        cfg_dir = Path(self.temp_dir.name) / "cfg" / "gps"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "toolbox-actions.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "actions": {
+                        "detached_ok": {
+                            "name": "Detached OK",
+                            "category": "Applications",
+                            "purpose": "Test detached long-lived child",
+                            "executable": ["python3", "-c", "import time; time.sleep(2.0)"],
+                            "detach": True,
+                            "risk": "safe",
+                            "assistant_allowed": True,
+                            "timeout": 1,
+                        },
+                        "detached_fail": {
+                            "name": "Detached Fail",
+                            "category": "Applications",
+                            "purpose": "Test early failure of detached child",
+                            "executable": ["python3", "-c", "import sys; sys.stderr.write('display missing\\n'); sys.exit(1)"],
+                            "detach": True,
+                            "risk": "safe",
+                            "assistant_allowed": True,
+                            "timeout": 1,
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        env = dict(self.env)
+        env["XDG_CONFIG_HOME"] = str(Path(self.temp_dir.name) / "cfg")
+
+        t0 = time.monotonic()
+        res_ok = subprocess.run([str(GPS_TOOLBOX), "action", "run", "detached_ok", "--source", "maya-phone"], capture_output=True, text=True, env=env)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertLess(elapsed, 1.0)
+        self.assertTrue(json.loads(res_ok.stdout).get("ok"))
+
+        res_fail = subprocess.run([str(GPS_TOOLBOX), "action", "run", "detached_fail", "--source", "maya-phone"], capture_output=True, text=True, env=env)
+        self.assertNotEqual(res_fail.returncode, 0)
+        fail_data = json.loads(res_fail.stdout)
+        self.assertFalse(fail_data.get("ok"))
+        self.assertIn("display missing", fail_data.get("stderr", ""))
+
+    def test_cycle_wall_fails_cleanly_without_wayland_display(self):
+        """Verifies cycle-wall.fish refuses headless execution rather than spawning a crashing awww-daemon."""
+        env = dict(self.env)
+        env.pop("WAYLAND_DISPLAY", None)
+        proc = subprocess.run(
+            [str(ROOT / "scripts" / "cycle-wall.fish"), "next"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=3,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("WAYLAND_DISPLAY not set", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

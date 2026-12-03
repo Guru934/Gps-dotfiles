@@ -80,3 +80,13 @@ Acceptance recorded on 2026-11-29.
 - **Acceptance evidence status:**
   - **Still applicable:** QuickShell guest build (`.snapshots/quickshell-build-r1/`), PAM/Howdy cleanup, adaptive rail layout, Island integration, and NetworkManager/session-ownership acceptance evidence from `af5e97ac` (`.snapshots/combined-main-island-r1-remediation/`, run `5a1095daeacb4fa78516e009db1a3ffd`).
   - **Superseded/invalidated:** Prior `mpvpaper`/live-wallpaper lifecycle sign-off on `af5e97ac` is superseded by the `scripts/gps_wallpaper.py` session-isolation correction and verified by the updated `tests/test_session_ownership.py` and `tests/test_live_wallpaper.py` runs.
+
+---
+
+## Sprint 1R.2 — Toolbox Detach & Headless Wallpaper Guard
+
+- **Changes (`gps-toolbox`, `config/toolbox-actions.json`, `scripts/cycle-wall.fish`, `scripts/set_wallpaper.py`):**
+  - Added optional `"detach": true` support in `execute_action()` (`gps-toolbox`) and enabled it on `open_terminal` so GUI terminal launches detach cleanly after a brief startup check (0.25s) rather than blocking until timeout (`exit 124`) while still reporting immediate display/executable failures.
+  - Added explicit `WAYLAND_DISPLAY` guards in `scripts/cycle-wall.fish` and `scripts/set_wallpaper.py` (`ensure_awww_daemon()`) so headless invocations fail cleanly instead of spawning a crashing `awww-daemon`, and raised `wallpaper_next` / `wallpaper_prev` timeout to `8`s.
+- **Targeted Test Evidence:**
+  - `python3 -m unittest tests/test_toolbox_actions.py tests/test_toolbox_bridge_contract.py tests/test_set_wallpaper.py tests/test_toolbox_contract.py`: **42 tests passed, 0 failed**.
