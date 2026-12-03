@@ -30,6 +30,32 @@ class ToolboxActionsTests(unittest.TestCase):
         proc = subprocess.run(cmd, capture_output=True, text=True, env=self.env)
         return proc
 
+    def test_malformed_remote_catalog_permissions_fail_closed(self):
+        self.env["XDG_CONFIG_HOME"] = self.temp_dir.name
+        config = Path(self.temp_dir.name) / "gps"
+        config.mkdir(parents=True)
+        baseline = {
+            "name": "Fixture", "category": "Desktop", "executable": ["/bin/false"],
+            "assistant_allowed": True, "destructive": False, "ui_only": False,
+            "risk": "safe", "confirm": False,
+        }
+        actions = {
+            "invalid_flag": baseline | {"assistant_allowed": "false"},
+            "invalid_confirmation": baseline | {"confirm": "false"},
+            "destructive_fixture": baseline | {"destructive": True},
+        }
+        (config / "toolbox-actions.json").write_text(json.dumps({"actions": actions}))
+
+        result = self.run_cli("describe", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        catalog = {item["id"]: item for item in json.loads(result.stdout)["actions"]}
+        for action_id in actions:
+            with self.subTest(action_id=action_id):
+                self.assertIs(catalog[action_id]["assistant_allowed"], False)
+                result = self.run_cli("action", "run", action_id, "--source", "maya-phone", "--dry-run")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(json.loads(result.stdout)["assistant_rejected"])
+
     def test_whitelist_configuration_structure(self):
         """Verifies shipped config/toolbox-actions.json exists and defines expected actions."""
         self.assertTrue(TOOLBOX_ACTIONS_CONFIG.is_file())
