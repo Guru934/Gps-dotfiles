@@ -98,7 +98,36 @@ check_power_state() {
     return 2
 }
 
+# The bridge holds an exclusive lock only while its bounded idle-suspend hold
+# is active. A shared guard covers the decision and the suspend invocation.
+# No other idle listener or direct systemctl invocation takes this guard.
+suspend_with_awake_guard() {
+    local runtime="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+    local lease="$runtime/maya-keep-awake.lock"
+    local guard rc=0
+    if [[ -d "$runtime" && ! -L "$runtime" && -O "$runtime" ]] &&
+        [[ "$(stat -c %a -- "$runtime")" == "700" && ! -L "$lease" ]] &&
+        command -v flock >/dev/null 2>&1; then
+        if (umask 077; set -o noclobber; : > "$lease") 2>/dev/null ||
+            [[ -f "$lease" && -O "$lease" ]]; then
+            if [[ -f "$lease" && ! -L "$lease" && -O "$lease" ]] &&
+                [[ "$(stat -c %a -- "$lease")" == "600" ]] &&
+                { exec {guard}< "$lease"; } 2>/dev/null; then
+                flock -s -n -E 75 "$guard" || rc=$?
+                if [[ "$rc" -eq 75 ]]; then
+                    return 0
+                fi
+            fi
+        fi
+    fi
+
+    $SUSPEND_CMD
+}
+
 case "${1:-suspend}" in
+    --awake-hook-version)
+        printf '%s\n' "maya-gps-idle-lease-v1"
+        ;;
     --check-only|check)
         check_power_state
         exit $?
@@ -108,7 +137,7 @@ case "${1:-suspend}" in
         rc="${rc:-0}"
         if [ "$rc" -eq 0 ]; then
             # Reliably confirmed on battery: issue suspend
-            $SUSPEND_CMD
+            suspend_with_awake_guard
         else
             # On AC or unknown: safe no-op
             exit 0

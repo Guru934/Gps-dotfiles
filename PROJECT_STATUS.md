@@ -109,3 +109,18 @@ The targeted toolbox and wallpaper run passed 44 tests. The full hermetic
 runner passed all 99 Python and Node test files. The Sprint 2R worktree was
 tested with inert fixtures. The configured desktop checkout was left at its
 original revision for manual activation.
+
+## Keep PC Awake candidate
+
+The GPS battery-only idle-suspend helper checks a short-lived, exclusive
+Bridge lease by trying a shared lock before suspend. The lock releases when
+Bridge closes or dies. The secure runtime file carries no state. The helper
+does not participate in manual suspend, lid handling, power, or screen locking.
+
+The installed Hypridle configuration calls this helper by name. The running
+Hypridle process did not have the helper on its PATH during preflight.
+Production configuration and processes were left alone. Activation needs a
+separate qualified session with the updated helper on Hypridle's PATH.
+
+Targeted idle/lock tests passed 23 tests, using a fake suspend command and
+temporary runtime directory. The full hermetic runner passed all 99 files.

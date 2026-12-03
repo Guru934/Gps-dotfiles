@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Automated unit and contract tests for GPS idle management and hypridle configuration."""
+import fcntl
 import os
 from pathlib import Path
 import stat
@@ -258,6 +259,38 @@ class BatterySuspendTelemetryTests(HermeticTestCase):
 
         subprocess.run([str(IDLE_SUSPEND_SCRIPT)], env=self.env, check=True)
         self.assertFalse(self.suspend_log.exists())
+
+
+class KeepAwakeIdleGuardTests(unittest.TestCase):
+    def test_only_automatic_battery_suspend_obeys_the_lease(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            runtime = root / "run"
+            runtime.mkdir(mode=0o700)
+            battery = root / "power" / "BAT0"
+            battery.mkdir(parents=True)
+            (battery / "type").write_text("Battery")
+            (battery / "status").write_text("Discharging")
+            calls = root / "calls"
+            fake_suspend = root / "suspend-stub"
+            fake_suspend.write_text('#!/bin/sh\n: > "$GPS_TEST_SUSPEND_CALLS"\n')
+            fake_suspend.chmod(0o700)
+            env = dict(
+                os.environ, XDG_RUNTIME_DIR=str(runtime), GPS_POWER_SUPPLY_DIR=str(battery.parent),
+                GPS_IDLE_SUSPEND_BIN=str(fake_suspend), GPS_TEST_SUSPEND_CALLS=str(calls),
+            )
+            lease = runtime / "maya-keep-awake.lock"
+            descriptor = os.open(lease, os.O_CREAT | os.O_RDONLY, 0o600)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                subprocess.run([str(IDLE_SUSPEND_SCRIPT)], env=env, check=True, timeout=5)
+                self.assertFalse(calls.exists())
+                subprocess.run([str(IDLE_SUSPEND_SCRIPT), "--check-only"], env=env, check=True, timeout=5)
+                self.assertFalse(calls.exists())
+            finally:
+                os.close(descriptor)
+            subprocess.run([str(IDLE_SUSPEND_SCRIPT)], env=env, check=True, timeout=5)
+            self.assertTrue(calls.exists())
 
 
 if __name__ == "__main__":
