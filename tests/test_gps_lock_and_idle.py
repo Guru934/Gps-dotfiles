@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Automated unit and contract tests for unified lock wrapper (gps-lock) and idle controller (gps-idle)."""
+import fcntl
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -314,6 +317,132 @@ class GpsIdleControllerTests(HermeticTestCase):
         self.assertEqual(props.get("has_idle"), "1")
         self.assertIn(props.get("idle_run"), ["0", "1"])
         self.assertIn(props.get("idle_t"), ["150", "300"])
+
+    def _read_proc_path(self, pid: int) -> str:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+        for entry in raw.split(b"\0"):
+            if entry.startswith(b"PATH="):
+                return entry.split(b"=", 1)[1].decode("utf-8", errors="replace")
+        return ""
+
+    def test_idle_start_exposes_sibling_gps_idle_suspend_on_hypridle_path(self):
+        """Offline proof: gps-idle start puts sibling gps-idle-suspend on active fake hypridle PATH."""
+        configured_toolbox = (SCRIPTS_DIR / "gps-toolbox").resolve()
+        expected_suspend = configured_toolbox.parent / "gps-idle-suspend"
+
+        # Confirm caller PATH does not initially expose scripts/
+        self.assertIsNone(shutil.which("gps-idle-suspend", path=self.env["PATH"]))
+
+        res_start = subprocess.run([str(GPS_IDLE_SCRIPT), "start"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(res_start.returncode, 0, res_start.stderr)
+        try:
+            pid = int(self.pid_file.read_text().strip())
+            hypridle_path = self._read_proc_path(pid)
+            self.assertTrue(hypridle_path, "Expected PATH in fake hypridle /proc/<pid>/environ")
+
+            resolved = shutil.which("gps-idle-suspend", path=hypridle_path)
+            self.assertIsNotNone(resolved, "Active fake hypridle PATH must resolve gps-idle-suspend")
+            self.assertEqual(Path(resolved).resolve(), expected_suspend)
+            self.assertIsNotNone(shutil.which("flock", path=hypridle_path), "flock must be available on PATH")
+
+            hypridle_conf = (ROOT / "dots" / "hypr" / "hypridle.conf").read_text(encoding="utf-8")
+            on_timeout_lines = [
+                line.split("=", 1)[1].strip()
+                for line in hypridle_conf.splitlines()
+                if line.strip().startswith("on-timeout") and "=" in line
+            ]
+            self.assertIn("gps-idle-suspend", on_timeout_lines)
+
+            # Verify resolved helper obeys exclusive flock lease using inert fakes
+            runtime_dir = self.tmp_path / "run"
+            runtime_dir.mkdir(mode=0o700)
+            battery_dir = self.tmp_path / "power_supply" / "BAT0"
+            battery_dir.mkdir(parents=True)
+            (battery_dir / "type").write_text("Battery\n", encoding="utf-8")
+            (battery_dir / "status").write_text("Discharging\n", encoding="utf-8")
+
+            calls_log = self.tmp_path / "fake_suspend_calls.log"
+            fake_suspend = self.tmp_path / "fake_suspend"
+            fake_suspend.write_text(f"#!/bin/sh\necho 'SUSPENDED' >> '{calls_log}'\n", encoding="utf-8")
+            fake_suspend.chmod(0o700)
+
+            hook_env = {
+                **self.env,
+                "PATH": hypridle_path,
+                "XDG_RUNTIME_DIR": str(runtime_dir),
+                "GPS_POWER_SUPPLY_DIR": str(battery_dir.parent),
+                "GPS_IDLE_SUSPEND_BIN": str(fake_suspend),
+            }
+            lease = runtime_dir / "maya-keep-awake.lock"
+            fd = os.open(lease, os.O_CREAT | os.O_RDONLY, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                subprocess.run([resolved], env=hook_env, check=True, timeout=5)
+                self.assertFalse(calls_log.exists(), "Inert suspend stub must not run while exclusive lease is held")
+            finally:
+                os.close(fd)
+
+            subprocess.run([resolved], env=hook_env, check=True, timeout=5)
+            self.assertEqual(calls_log.read_text(encoding="utf-8").strip(), "SUSPENDED")
+        finally:
+            subprocess.run([str(GPS_IDLE_SCRIPT), "stop"], env=self.env, check=True)
+
+    def test_installer_symlinks_gps_idle_suspend_for_direct_hypridle_path(self):
+        """Offline proof: installer --apply links gps-idle-suspend into ~/.local/bin for direct hypridle."""
+        fake_home = self.tmp_path / "inst_home"
+        fake_home.mkdir()
+        fake_bin = fake_home / ".local" / "bin"
+        configured_toolbox = (SCRIPTS_DIR / "gps-toolbox").resolve()
+        expected_suspend = configured_toolbox.parent / "gps-idle-suspend"
+
+        apply_env = {
+            **self.hermetic.env,
+            "HOME": str(fake_home),
+            "XDG_CONFIG_HOME": str(fake_home / ".config"),
+            "XDG_STATE_HOME": str(fake_home / ".local" / "state"),
+            "XDG_DATA_HOME": str(fake_home / ".local" / "share"),
+            "GPS_ROOT": str(ROOT),
+            "GPS_SKIP_DEPS": "1",
+        }
+        res_apply = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "installer.py"), "--apply", "--home", str(fake_home), "--no-color", "--skip-deps"],
+            cwd=str(ROOT),
+            env=apply_env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(res_apply.returncode, 0)
+
+        bin_link = fake_bin / "gps-idle-suspend"
+        self.assertTrue(bin_link.is_symlink())
+        self.assertEqual(bin_link.resolve(), expected_suspend)
+
+        # Simulate direct hypridle launch (not via gps-idle) inheriting ~/.local/bin on PATH
+        direct_env = {**self.hermetic.env, "PATH": f"{fake_bin}:/usr/bin:/bin"}
+        proc = subprocess.Popen([str(self.mock_idle), "--config", str(ROOT / "dots" / "hypr" / "hypridle.conf")], env=direct_env)
+        try:
+            # Wait briefly for process startup before reading /proc/<pid>/environ
+            time.sleep(0.05)
+            hypridle_path = self._read_proc_path(proc.pid)
+            resolved = shutil.which("gps-idle-suspend", path=hypridle_path)
+            self.assertIsNotNone(resolved)
+            self.assertEqual(Path(resolved).resolve(), expected_suspend)
+            self.assertIsNotNone(shutil.which("flock", path=hypridle_path))
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+        res_un = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "installer.py"), "--uninstall", "--home", str(fake_home), "--no-color", "--skip-deps"],
+            cwd=str(ROOT),
+            env=apply_env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(res_un.returncode, 0)
+        self.assertFalse(bin_link.exists() or bin_link.is_symlink())
 
 
 if __name__ == "__main__":

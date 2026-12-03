@@ -124,3 +124,43 @@ separate qualified session with the updated helper on Hypridle's PATH.
 
 Targeted idle/lock tests passed 23 tests, using a fake suspend command and
 temporary runtime directory. The full hermetic runner passed all 99 files.
+
+### Hypridle PATH resolution fix & staged manual activation
+
+- **Root cause:** `dots/hypr/hypridle.conf` invokes `gps-idle-suspend` by bare
+  name, so `hypridle` resolves it via process `PATH`. Previously,
+  `scripts/gps-idle` launched `hypridle` without prepending its own `scripts/`
+  directory to `PATH`, and `scripts/installer.py` did not register
+  `gps-idle-suspend` in `~/.local/bin` alongside `gps-idle` and `gps-lock`. On
+  the live host, `~/.local/bin/gps-*` also still pointed to the un-activated
+  production checkout and lacked `gps-idle-suspend`.
+- **Candidate-only fix:**
+  - `scripts/gps-idle` (`cmd_start`) now prepends `SCRIPT_DIR` (resolved via
+    `realpath`) to `PATH` when spawning `hypridle`, exposing the sibling
+    `gps-idle-suspend` (beside `gps-toolbox`) regardless of caller `PATH`.
+  - `scripts/installer.py` (`InstallerManifest.get_entries`) now registers
+    `bin_gps_idle_suspend` (`scripts/gps-idle-suspend` -> `~/.local/bin/gps-idle-suspend`)
+    so direct `hypridle` sessions inheriting `~/.local/bin` also resolve to the
+    sibling of `scripts/gps-toolbox`.
+- **Separately authorized manual activation (in a qualified live session; do
+  not run without explicit authorization):**
+  1. Record rollback targets read-only:
+     `ls -la ~/.local/bin/gps-* ~/.local/bin/pet-alert ~/.config/uwsm/env`
+  2. Preview installer changes read-only:
+     `cd <QUALIFIED_GPS_REPO> && ./install.sh --dry-run`
+  3. Apply user symlinks (`~/.local/bin/gps-idle-suspend`, `gps-idle`, etc.) or,
+     for a strictly scoped trial without repointing other dotfiles, point
+     `~/.local/bin/gps-idle-suspend` -> `<QUALIFIED_GPS_REPO>/scripts/gps-idle-suspend`:
+     `cd <QUALIFIED_GPS_REPO> && ./install.sh --apply`
+  4. Restart only the managed `hypridle` instance so it picks up the updated
+     `PATH` and config:
+     `<QUALIFIED_GPS_REPO>/scripts/gps-idle stop && <QUALIFIED_GPS_REPO>/scripts/gps-idle start`
+- **Safe read-only verification (no suspend, no lock, no reload):**
+  - `command -v flock`
+  - `readlink -f ~/.local/bin/gps-idle-suspend` (must equal `<QUALIFIED_GPS_REPO>/scripts/gps-idle-suspend`, sibling of configured `gps-toolbox`)
+  - `<QUALIFIED_GPS_REPO>/scripts/gps-idle-suspend --awake-hook-version` (prints `maya-gps-idle-lease-v1`)
+  - `<QUALIFIED_GPS_REPO>/scripts/gps-idle-suspend --check-only` (read-only power-state check)
+  - `HYPRIDLE_PID=$(pgrep -u "$(id -u)" -x hypridle | head -n1)`
+  - Inspect `/proc/$HYPRIDLE_PID/environ` `PATH` and confirm `PATH="<extracted>" command -v gps-idle-suspend | xargs readlink -f` equals `<QUALIFIED_GPS_REPO>/scripts/gps-idle-suspend`, and that the active `hypridle` config contains `on-timeout = gps-idle-suspend` (`hypridle -c <active_cfg> -v`).
+- **Rollback:**
+  - Re-apply from the previous checkout (`cd <PREVIOUS_GPS_REPO> && ./install.sh --apply`, or `./install.sh --uninstall` if not previously installed, or remove/repoint scoped `~/.local/bin/gps-idle-suspend` and `~/.local/bin/gps-idle`), then restart `gps-idle` (`~/.local/bin/gps-idle stop && ~/.local/bin/gps-idle start`).

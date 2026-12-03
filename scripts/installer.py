@@ -416,6 +416,17 @@ class InstallerManifest:
                 "is_state": False,
             },
             {
+                "id": "bin_gps_idle_suspend",
+                "category": "binary",
+                "src": self.repo_root / "scripts" / "gps-idle-suspend",
+                "dest": self.bin_dir / "gps-idle-suspend",
+                "type": "symlink",
+                "backup_on_conflict": True,
+                "preserve_on_conflict": False,
+                "reversible": True,
+                "is_state": False,
+            },
+            {
                 "id": "bin_gps_sound",
                 "category": "binary",
                 "src": self.repo_root / "scripts" / "gps-sound",

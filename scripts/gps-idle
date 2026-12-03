@@ -118,8 +118,15 @@ cmd_start() {
         exit 0
     fi
 
-    # Start detached in background
-    nohup "$idle_bin" --config "$cfg" >/dev/null 2>&1 &
+    # Start detached in background with sibling GPS helpers (e.g. gps-idle-suspend) on PATH
+    local launch_path="${SCRIPT_DIR}"
+    if [ -n "${PATH:-}" ]; then
+        case ":${PATH}:" in
+            ":${SCRIPT_DIR}:"*) launch_path="$PATH" ;;
+            *) launch_path="${SCRIPT_DIR}:${PATH}" ;;
+        esac
+    fi
+    PATH="$launch_path" nohup "$idle_bin" --config "$cfg" >/dev/null 2>&1 &
     local new_pid=$!
     mkdir -p "$(dirname "$PID_FILE")"
     printf '%s\n' "$new_pid" > "$PID_FILE"

@@ -129,6 +129,7 @@ class TestGpsInstaller(InstallerTestBase):
         self.assertIn("scripts/gps-ipc", res.stdout)
         self.assertIn("scripts/gps-lock", res.stdout)
         self.assertIn("scripts/gps-idle", res.stdout)
+        self.assertIn("scripts/gps-idle-suspend", res.stdout)
         self.assertIn("scripts/gps-sound", res.stdout)
         self.assertIn("scripts/pet-alert", res.stdout)
         self.assertIn("scripts/gps-gamemode", res.stdout)
@@ -161,6 +162,10 @@ class TestGpsInstaller(InstallerTestBase):
 
         gps_idle = self.fake_bin / "gps-idle"
         self.assertTrue(gps_idle.is_symlink())
+
+        gps_idle_suspend = self.fake_bin / "gps-idle-suspend"
+        self.assertTrue(gps_idle_suspend.is_symlink())
+        self.assertEqual(gps_idle_suspend.resolve(), (REPO_ROOT / "scripts" / "gps-idle-suspend").resolve())
 
         gps_avatar = self.fake_bin / "gps-lock-avatar"
         self.assertTrue(gps_avatar.is_symlink())
@@ -585,7 +590,7 @@ class TestGpsInstaller(InstallerTestBase):
             bin_dir=self.fake_bin,
         )
         entries = manifest.get_entries()
-        self.assertEqual(len(entries), 20)  # 13 dots + 6 binaries + 1 template
+        self.assertEqual(len(entries), 21)  # 12 dots + 8 binaries + 1 template
 
         # Ensure all repo source files exist
         for e in entries:
