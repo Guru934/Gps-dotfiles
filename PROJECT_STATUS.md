@@ -90,3 +90,9 @@ Acceptance recorded on 2026-11-29.
   - Added explicit `WAYLAND_DISPLAY` guards in `scripts/cycle-wall.fish` and `scripts/set_wallpaper.py` (`ensure_awww_daemon()`) so headless invocations fail cleanly instead of spawning a crashing `awww-daemon`, and raised `wallpaper_next` / `wallpaper_prev` timeout to `8`s.
 - **Targeted Test Evidence:**
   - `python3 -m unittest tests/test_toolbox_actions.py tests/test_toolbox_bridge_contract.py tests/test_set_wallpaper.py tests/test_toolbox_contract.py`: **42 tests passed, 0 failed**.
+
+## Maya Sprint 2 branch
+
+GPS Toolbox validates remote catalog authorization before the describe and
+execution paths can authorize an action. Fixture catalog tests exercise
+invalid permission types and destructive actions through both paths.
