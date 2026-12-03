@@ -276,6 +276,35 @@ class ToolboxBridgeContractTests(unittest.TestCase):
 
     # 4. Whitelist Immutability & Action Definition Integrity ───────────────────
 
+    def test_phone_launch_requires_confirmation_for_each_approval_floor(self):
+        config = Path(self.temp_dir.name) / "gps"
+        config.mkdir()
+        env = {**self.env, "XDG_CONFIG_HOME": self.temp_dir.name}
+        base = {
+            "assistant_allowed": True, "destructive": False, "confirm": False,
+            "ui_only": False, "risk": "safe", "category": "Fixture",
+            "executable": ["/usr/bin/true"],
+        }
+        cases = {
+            "open_terminal": {},
+            "fixture_medium": {"risk": "medium"},
+            "fixture_level": {"risk_level": 2},
+        }
+        (config / "toolbox-actions.json").write_text(json.dumps({
+            "actions": {key: {**base, **fields} for key, fields in cases.items()},
+        }))
+        catalog = json.loads(self.run_cli("describe", env_override=env).stdout)
+        self.assertEqual(next(a for a in catalog["actions"] if a["id"] == "fixture_level")["risk_level"], 2)
+        for action_id in cases:
+            with self.subTest(action=action_id):
+                denied = self.run_cli("action", "run", action_id, "--source", "maya-phone", env_override=env)
+                self.assertFalse(json.loads(denied.stdout)["ok"])
+                self.assertTrue(json.loads(denied.stdout)["requires_confirm"])
+                allowed = self.run_cli(
+                    "action", "run", action_id, "--source", "maya-phone", "--confirmed", env_override=env,
+                )
+                self.assertTrue(json.loads(allowed.stdout)["ok"], allowed.stderr)
+
     def test_whitelist_immutability(self):
         """Verifies running actions has zero capability to alter config/toolbox-actions.json."""
         orig_content = TOOLBOX_ACTIONS_CONFIG.read_text(encoding="utf-8")

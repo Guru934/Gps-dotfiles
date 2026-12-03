@@ -96,3 +96,16 @@ Acceptance recorded on 2026-11-29.
 GPS Toolbox validates remote catalog authorization before the describe and
 execution paths can authorize an action. Fixture catalog tests exercise
 invalid permission types and destructive actions through both paths.
+
+
+## Maya Sprint 2R qualification
+
+GPS Toolbox enforces the Maya phone approval floor at launch for sensitive IDs,
+medium risk, explicit level 2, and actions marked for confirmation. It rejects
+malformed remote parameter schemas and applies the validated normalized value
+to the launch arguments. The manual/UI confirmation contract is preserved.
+
+The targeted toolbox and wallpaper run passed 44 tests. The full hermetic
+runner passed all 99 Python and Node test files. The Sprint 2R worktree was
+tested with inert fixtures. The configured desktop checkout was left at its
+original revision for manual activation.
