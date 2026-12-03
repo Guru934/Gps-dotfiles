@@ -501,6 +501,20 @@ def cmd_action_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def remote_action_allowed(action_id: str, raw: dict[str, Any]) -> bool:
+    return (
+        raw.get("assistant_allowed") is True
+        and raw.get("destructive") is False
+        and type(raw.get("confirm")) is bool
+        and type(raw.get("ui_only")) is bool
+        and raw.get("risk") in ("safe", "medium")
+        and isinstance(raw.get("category"), str)
+        and bool(raw["category"].strip())
+        and raw["category"].strip().lower() != "power"
+        and action_id not in ("suspend", "reboot", "shutdown")
+    )
+
+
 def cmd_describe(args: argparse.Namespace) -> int:
     """Describe actions for external integrations (assistant) without leaking executables."""
     whitelist = load_action_whitelist()
@@ -515,7 +529,7 @@ def cmd_describe(args: argparse.Namespace) -> int:
         confirm = bool(raw.get("confirm", False))
         default_risk = "destructive" if destructive else ("medium" if confirm else "safe")
         risk = str(raw.get("risk") or default_risk).lower().strip()
-        assistant_allowed = bool(raw.get("assistant_allowed", False))
+        assistant_allowed = remote_action_allowed(action_id, raw)
         ui_only = bool(raw.get("ui_only", False))
 
         described.append({
@@ -580,7 +594,7 @@ def execute_action(
 
     action_def = actions[action_id]
     if source in GATED_REMOTE_SOURCES:
-        if not bool(action_def.get("assistant_allowed", False)):
+        if not remote_action_allowed(action_id, action_def):
             err = f"Action '{action_id}' is not permitted for {source} execution."
             is_power = action_id in ("suspend", "reboot", "shutdown") or str(action_def.get("risk", "")).lower() == "destructive" or str(action_def.get("category", "")).lower() == "power"
             _log_blocked("power action not permitted" if is_power else f"action not permitted for {source}")
