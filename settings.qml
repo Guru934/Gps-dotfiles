@@ -302,7 +302,7 @@ ShellRoot {
             try {
                 const parsed = JSON.parse(text())
                 if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-                    root.store = Object.assign({ hypr: {}, monitors: {}, ai: {}, sound: {}, events: {} }, parsed)
+                    root.store = Object.assign({ hypr: {}, monitors: {}, ai: {}, sound: {}, events: {}, tapasya: {} }, parsed)
                 }
             } catch (e) {}
         }
@@ -584,6 +584,14 @@ echo "##llama"; curl -s -m 1 http://127.0.0.1:8080/v1/models | head -c 400; echo
     function aiSet(k, v) { const s = Object.assign({}, store); s.ai = Object.assign({}, store.ai); s.ai[k] = v; store = s; queueSave() }
     readonly property var soundCfg: store.sound || ({})
     readonly property var eventsCfg: store.events || ({})
+    readonly property var tapasyaCfg: store.tapasya || ({})
+    function tapasyaSet(k, v) {
+        const s = Object.assign({}, store)
+        s.tapasya = Object.assign({}, store.tapasya || {})
+        s.tapasya[k] = v
+        store = s
+        queueSave()
+    }
     function soundSet(k, v) {
         const s = Object.assign({}, store)
         s.sound = Object.assign({}, store.sound || {})
@@ -965,6 +973,9 @@ echo "##llama"; curl -s -m 1 http://127.0.0.1:8080/v1/models | head -c 400; echo
                                 Dim { text: root.petEnabled ? "active" : "hidden"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
                                 Btn { icon: "tune"; text: "Panel"; visible: root.petEnabled; onClicked: root.sh("gps-ipc pet panel") }
                                 Tgl { on: root.petEnabled; onFlipped: v => { root.petEnabled = v; root.sh("gps-ipc pet toggle") } } }
+                            SRow { label: "Tapasya study pill"; desc: "show daily study progress on the rail"
+                                Dim { text: root.tapasyaCfg.enabled !== false ? "visible" : "hidden"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
+                                Tgl { on: root.tapasyaCfg.enabled !== false; onFlipped: v => root.tapasyaSet("enabled", v) } }
                         }
                     }
 

@@ -19,7 +19,7 @@ Scope {
     readonly property string repoRoot: Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "").replace(/\/$/, "")
     readonly property alias pet: pet
 
-    // UI Popup Routing: "wifi", "bt", "battery", "clock", "settings", or "tray"
+    // UI Popup Routing: "wifi", "bt", "battery", "clock", "settings", "tray", or "tapasya"
     property bool dashboardOpen: false
     property string activePopup: "settings"
     // Dashboard behaviour settings (owned here, consumed by DashboardHost /
@@ -684,6 +684,8 @@ Scope {
         } else if (kind === "settings") {
             Brightness.refresh()
             if (!mediaReadProc.running) mediaReadProc.running = true
+        } else if (kind === "tapasya") {
+            TapasyaStatus.refresh()
         }
         // "tray" kind: no additional data loading needed;
         // SystemTray.items is always live from the singleton.
@@ -1216,6 +1218,7 @@ Scope {
     WifiPopup          { hub: root }
     BluetoothPopup     { hub: root }
     BatteryPopup       { id: batteryPopup; hub: root }
+    TapasyaPopup       { id: tapasyaPopup; hub: root }
     TrayPopup          { hub: root }
     ClipboardPicker    { id: clipboardPicker; hub: root }
     Pet                { id: pet }

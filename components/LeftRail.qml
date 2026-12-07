@@ -899,6 +899,23 @@ PanelWindow {
                 }
             }
 
+            // Tapasya Study Progress Pill (hideable via settings.qml / rice-settings.json)
+            TapasyaPill {
+                id: tapasyaPill
+                visible: TapasyaStatus.enabled
+                orientation: Qt.Vertical
+                service: TapasyaStatus
+                anchors.horizontalCenter: parent.horizontalCenter
+                onTooltipEntered: (text, item) => root.showRailTooltip(text, item)
+                onTooltipExited: root.hideRailTooltip()
+                onClicked: {
+                    root.hideRailTooltip()
+                    if (root.hub && root.hub.openPopup) {
+                        root.hub.openPopup("tapasya", tapasyaPill.mapToItem(railBg, tapasyaPill.width / 2, tapasyaPill.height / 2).y)
+                    }
+                }
+            }
+
             // Live Battery Pill (battery % stays visible)
             Rectangle {
                 id: battPill

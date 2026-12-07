@@ -15,5 +15,8 @@
     "showWorkspaceName": true,
     "workspaceTransientMs": 1500,
     "workspaceNames": {}
+  },
+  "tapasya": {
+    "enabled": true
   }
 }

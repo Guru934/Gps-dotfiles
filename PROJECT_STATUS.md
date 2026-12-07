@@ -164,3 +164,18 @@ temporary runtime directory. The full hermetic runner passed all 99 files.
   - Inspect `/proc/$HYPRIDLE_PID/environ` `PATH` and confirm `PATH="<extracted>" command -v gps-idle-suspend | xargs readlink -f` equals `<QUALIFIED_GPS_REPO>/scripts/gps-idle-suspend`, and that the active `hypridle` config contains `on-timeout = gps-idle-suspend` (`hypridle -c <active_cfg> -v`).
 - **Rollback:**
   - Re-apply from the previous checkout (`cd <PREVIOUS_GPS_REPO> && ./install.sh --apply`, or `./install.sh --uninstall` if not previously installed, or remove/repoint scoped `~/.local/bin/gps-idle-suspend` and `~/.local/bin/gps-idle`), then restart `gps-idle` (`~/.local/bin/gps-idle stop && ~/.local/bin/gps-idle start`).
+
+---
+
+## Tapasya Phase 2A — GPS Desktop Progress Pill
+
+- **Branch:** `feat/tapasya-progress-pill` (dedicated worktree `/home/guru/Projects/my-rice-tapasya-pill`, branched from `feat/pc-sprint-2` `5228410`). Live checkout `/home/guru/Projects/my-rice` and running QuickShell processes left untouched.
+- **Status Service (`config/TapasyaLogic.js`, `config/TapasyaStatus.qml`, `config/qmldir`):**
+  - Read-only `XMLHttpRequest` consumer of Tapasya `GET http://127.0.0.1:8765/v1/status` (loopback-validated, no auth key, no SQLite access, no subprocesses).
+  - 5-second polling aligned with Tapasya `sample_seconds`, 2-second bounded request timeout (`xhr.abort()`), single in-flight request guard, silent outage handling, automatic daemon-restart recovery, day-rollover invalidation, zero/missing goal handling, and distinct `fresh` / `stale` / `unavailable` states.
+- **Progress Pill & Read-Only Popup (`components/TapasyaPill.qml`, `components/TapasyaPopup.qml`, `components/LeftRail.qml`, `shell.qml`):**
+  - Compact GPS-native widget integrated into `LeftRail` (`Qt.Vertical`, with `Qt.Horizontal` orientation also supported in `TapasyaPill.qml`) using `Theme.*` tokens and `TapasyaStatus`.
+  - Hover tooltip (`showRailTooltip`) and click-to-open read-only `TapasyaPopup` docked beside `LeftRail` showing studied today, daily goal, remaining duration, completion percentage, available focus mode info (`"Not exposed by status API"` when absent), and service availability.
+  - Hideable and configurable via `settings.qml` (`Overview` -> `Quick toggles` -> `Tapasya study pill`) persisted atomically in `rice-settings.json` (`tapasya.enabled`).
+- **Verification:** `qmllint` clean across all 6 new/modified QML files; `node tests/test_tapasya_logic.js` and `tests/test_tapasya_pill.py` (including headless Qt6 `qml6` + live loopback HTTP server tests) passed; isolated QuickShell (`QT_QPA_PLATFORM=offscreen`) qualification verified offline startup, daemon recovery, goal completion/overshoot, stale transition, live settings hiding, and rendered PNG inspection.
+- **Activation & Rollback:** Switch `/home/guru/Projects/my-rice` to `feat/tapasya-progress-pill` (after preserving untracked `docs/PERFORMANCE-AUDIT.md`) and restart the GPS shell; roll back with `git checkout feat/pc-sprint-2` and restart the GPS shell.
