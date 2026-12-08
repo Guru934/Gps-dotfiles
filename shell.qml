@@ -145,7 +145,31 @@ Scope {
         return "rgba(" + toHex(c.r) + toHex(c.g) + toHex(c.b) + a + ")"
     }
 
+    readonly property bool supervisedMain: Quickshell.env("GPS_SUPERVISED_MAIN") === "1"
+
+    FileView {
+        id: mainStopMarker
+        path: root.supervisedMain ? Quickshell.env("GPS_MAIN_STOP_PATH") : ""
+        watchChanges: root.supervisedMain
+        onFileChanged: reload()
+        onLoaded: {
+            if (root.supervisedMain && text().trim() === "stop") Qt.quit()
+        }
+    }
+
+    Timer {
+        interval: 125
+        repeat: true
+        running: root.supervisedMain
+        onTriggered: mainStopMarker.reload()
+    }
+
+    Component.onDestruction: {
+        if (root.supervisedMain) console.log("GPS_MAIN_QML_DESTROYED", Quickshell.processId)
+    }
+
     Component.onCompleted: {
+        if (root.supervisedMain) console.log("GPS_MAIN_QML_LOADED", Quickshell.processId)
         root.rebuildCalendar()
         const b1 = root.toHyprRgba(Theme.brandAccent, "ee")
         const b2 = root.toHyprRgba(Theme.accentSecondary, "ee")
@@ -168,6 +192,12 @@ Scope {
         function toggle() { root.toggleDashboard() }
         function open() { root.openDashboard(true) }
         function close() { root.closeDashboard() }
+        function fixtureOpenTools() {
+            if (root.supervisedMain) {
+                dashboardHost.activeTab = "tools"
+                root.openDashboard(true)
+            }
+        }
     }
 
     IpcHandler {

@@ -134,15 +134,34 @@ exit 0
         )
         self.mock_wl_paste.chmod(0o755)
 
+    def _run_store(self, payload, mimes, selected):
+        meta = json.dumps({
+            "version": 1,
+            "offer_seq": 1,
+            "state": "data",
+            "selected_mime": selected,
+            "offered_mimes": list(mimes),
+        }).encode("utf-8")
+        r_fd, w_fd = os.pipe()
+        os.write(w_fd, meta)
+        os.close(w_fd)
+        env = self.env.copy()
+        env["GPS_CLIP_OFFER_META_FD"] = str(r_fd)
+        try:
+            return subprocess.run(
+                [str(CLIP_STORE)],
+                input=payload,
+                env=env,
+                pass_fds=(r_fd,),
+                capture_output=True,
+            )
+        finally:
+            os.close(r_fd)
+
     def test_image_capture_and_history_preview(self):
         """Image is captured as binary, metadata is parsed, and thumbnail file is produced."""
         # 1. Feed PNG fixture into gps-clip-store
-        proc = subprocess.run(
-            [str(CLIP_STORE)],
-            input=PNG_FIXTURE,
-            env=self.env,
-            capture_output=True,
-        )
+        proc = self._run_store(PNG_FIXTURE, ["image/png"], "image/png")
         self.assertEqual(proc.returncode, 0)
 
         # 2. Query gps-clipboard list
@@ -179,12 +198,12 @@ exit 0
         # Store text entry
         self._set_mock_types(["text/plain", "UTF8_STRING"])
         text_payload = b"Sample text entry for clipboard"
-        proc = subprocess.run([str(CLIP_STORE)], input=text_payload, env=self.env)
+        proc = self._run_store(text_payload, ["text/plain", "UTF8_STRING"], "text/plain")
         self.assertEqual(proc.returncode, 0)
 
         # Store image entry
         self._set_mock_types(["image/png"])
-        proc = subprocess.run([str(CLIP_STORE)], input=PNG_FIXTURE, env=self.env)
+        proc = self._run_store(PNG_FIXTURE, ["image/png"], "image/png")
         self.assertEqual(proc.returncode, 0)
 
         # List both
@@ -212,7 +231,8 @@ exit 0
         """Copying an image item from history invokes wl-copy with --type image/png."""
         # Store image
         self._set_mock_types(["image/png"])
-        subprocess.run([str(CLIP_STORE)], input=PNG_FIXTURE, env=self.env, check=True)
+        proc = self._run_store(PNG_FIXTURE, ["image/png"], "image/png")
+        self.assertEqual(proc.returncode, 0)
 
         # Mock wl-copy to record arguments and received stdin
         wl_copy_log = self.temp_dir / "wl_copy_record.bin"

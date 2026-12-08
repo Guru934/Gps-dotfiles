@@ -1,0 +1,15 @@
+[Unit]
+Description=Guest GPS session admission %i
+Requisite=wayland-wm@hyprland.desktop.service wayland-session-envelope@hyprland.desktop.target
+After=wayland-wm@hyprland.desktop.service wayland-session-envelope@hyprland.desktop.target
+StopPropagatedFrom=wayland-session-envelope@hyprland.desktop.target
+Wants=gps-main@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /fixture/main/launch.py admit %i
+Slice=session-gpsmain.slice
+Restart=no
+TimeoutStartSec=30
+TimeoutStopSec=3s

@@ -214,8 +214,61 @@ PanelWindow {
     exclusiveZone: root.railWidth
     color: "transparent"
 
+    readonly property bool supervisedMain: Quickshell.env("GPS_SUPERVISED_MAIN") === "1"
+
+    function launchFixtureApp() {
+        if (!root.supervisedMain || fixtureLaunch.activated) return
+        fixtureLaunch.activated = true
+        Quickshell.execDetached(["/usr/bin/python3", "/fixture/main/app.py", "launch"])
+    }
+
+    IpcHandler {
+        target: "gps-main-app-probe"
+        function launch() { root.launchFixtureApp() }
+    }
+
+    // F8 in the disposable guest invokes the same action as this rail control.
+    Rectangle {
+        id: fixtureLaunch
+        objectName: "gps-main-fixture-launch"
+        visible: root.supervisedMain
+        x: 4
+        y: 4
+        width: 12
+        height: 12
+        z: 100
+        property bool activated: false
+        property bool observedSwap: false
+        readonly property color startupColor: {
+            const marker = root.supervisedMain ? Quickshell.env("GPS_MAIN_MARKER") : ""
+            if (/^[0-9a-f]{6}$/.test(marker)) return "#" + marker
+            return root.supervisedMain && Quickshell.env("GPS_MAIN_PROFILE_WARM") === "1" ? "#2cc9ed" : "#e422d1"
+        }
+        color: activated ? "#19ec54" : startupColor
+        onColorChanged: {
+            if (root.supervisedMain && activated && Qt.colorEqual(color, "#19ec54")) {
+                console.log("GPS_MAIN_UI_ACK", Quickshell.processId)
+                const railWindow = fixtureLaunch.Window.window
+                if (railWindow) railWindow.update()
+            }
+        }
+        Connections {
+            target: root.supervisedMain ? fixtureLaunch.Window.window : null
+            enabled: fixtureLaunch.activated && !fixtureLaunch.observedSwap
+            function onFrameSwapped() {
+                fixtureLaunch.observedSwap = true
+                console.log("GPS_MAIN_WINDOW_SWAP", Quickshell.processId)
+            }
+        }
+        TapHandler {
+            onTapped: root.launchFixtureApp()
+        }
+    }
+
     Region {
         id: splitMask
+        Region { item: root.supervisedMain ? fixtureLaunch : null }
+
         Region { item: topCapsule }
         Region { item: midCapsule }
         Region { item: btmCapsule }
@@ -223,6 +276,7 @@ PanelWindow {
 
     Region {
         id: fullMask
+        Region { item: root.supervisedMain ? fixtureLaunch : null }
         item: railBg
     }
 
@@ -1156,7 +1210,7 @@ PanelWindow {
                                         root.pendingPowerCmd = pwrOption.modelData.cmd
                                     } else {
                                         root.powerPopupOpen = false
-                                        Quickshell.execDetached(pwrOption.modelData.cmd)
+                                        if (!root.supervisedMain) Quickshell.execDetached(pwrOption.modelData.cmd)
                                     }
                                 }
                             }
@@ -1191,7 +1245,7 @@ PanelWindow {
                                 const cmd = root.pendingPowerCmd
                                 root.pendingPowerLabel = ""
                                 root.powerPopupOpen = false
-                                Quickshell.execDetached(cmd)
+                                if (!root.supervisedMain) Quickshell.execDetached(cmd)
                             }
                         }
                     }

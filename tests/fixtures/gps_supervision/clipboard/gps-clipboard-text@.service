@@ -1,0 +1,14 @@
+[Unit]
+Description=Guest GPS clipboard text watcher %i
+Requisite=gps-session@%i.service
+PartOf=gps-session@%i.service
+After=gps-session@%i.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/python3 /fixture/clipboard/launch.py pre %i
+ExecStart=/usr/bin/python3 /fixture/clipboard/launch.py start %i
+Slice=session-gpsmain.slice
+Restart=no
+KillMode=control-group
+TimeoutStopSec=3s

@@ -1,0 +1,13 @@
+[Unit]
+Description=Guest GPS Main %i
+BindsTo=gps-session@%i.service
+After=gps-session@%i.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /fixture/main/launch.py main %i
+ExecStop=/fixture/main/stop-helper %i
+Slice=session-gpsmain.slice
+Restart=no
+KillMode=control-group
+TimeoutStopSec=3s

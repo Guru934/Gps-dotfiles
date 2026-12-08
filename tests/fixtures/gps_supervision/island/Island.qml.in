@@ -1,0 +1,35 @@
+// Guest admission gate around the Island component.
+Scope {
+    Loader {
+        id: island
+        active: false
+        sourceComponent: Component {
+@ISLAND_PAYLOAD@
+        }
+    }
+
+    Timer {
+        id: deadline
+        interval: 45000
+        running: true
+        onTriggered: {
+            console.warn("GPS Island admission timed out")
+            Qt.quit()
+        }
+    }
+
+    Process {
+        command: ["/usr/bin/python3", "/fixture/island/launch.py", "qml",
+                  Quickshell.env("GPS_ISLAND_TICKET"), String(Quickshell.processId)]
+        running: true
+        onExited: (code, status) => {
+            deadline.stop()
+            if (code === 0 && status === 0)
+                island.active = true
+            else {
+                console.warn("GPS Island admission refused")
+                Qt.quit()
+            }
+        }
+    }
+}

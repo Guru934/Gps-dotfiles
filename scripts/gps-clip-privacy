@@ -2,7 +2,6 @@
 # gps-clip-privacy — Shared clipboard privacy policy validator for GPS.
 # Reusable across gps-clip-store, Island clipboard watchers, and IPC entry points.
 #
-# Standard MIME type hints used by KeePassXC, 1Password, Bitwarden, etc.
 # Exits 0 if clipboard content is ALLOWED / SAFE.
 # Exits 1 if clipboard content is SENSITIVE / BLOCKED / FAILS VALIDATION.
 set -euo pipefail
@@ -10,24 +9,38 @@ set -euo pipefail
 CMD="${1:-check}"
 
 is_sensitive_types() {
-    # Match any MIME type containing passwordManagerHint case-insensitively
-    # e.g., x-kde-passwordManagerHint, application/x-passwordManagerHint
-    grep -qi "passwordManagerHint"
+    grep -qiE "(passwordManagerHint|password-manager-hint|x-passwordmanager)"
+}
+
+check_payload_stream() {
+    python3 -c '
+import re, sys
+data = sys.stdin.buffer.read()
+patterns = (
+    rb"gh[pousr]_[A-Za-z0-9_]{20,}",
+    rb"sk_[A-Za-z0-9_]{20,}",
+    rb"ey[A-Za-z0-9_-]{20,}\.ey[A-Za-z0-9_-]{20,}",
+    rb"\$2[aby]\$[0-9]{2}\$",
+    rb"-----BEGIN[ \t\r\n]+[A-Z \t]+PRIVATE[ \t]+KEY-----",
+)
+for pat in patterns:
+    if re.search(pat, data):
+        sys.exit(1)
+if re.search(rb"passwordmanagerhint", data, re.IGNORECASE):
+    sys.exit(1)
+sys.exit(0)
+'
 }
 
 is_sensitive_text() {
     local text="$1"
-    # Reject private keys, tokens, hashes, and hint strings
-    if [[ "$text" =~ (gh[pousr]_[A-Za-z0-9_]{20,}|sk_[a-zA-Z0-9_]{20,}|ey[A-Za-z0-9_-]{20,}\.ey[A-Za-z0-9_-]{20,}|\$2[aby]\$[0-9]{2}\$|-----BEGIN[[:space:]]+[A-Z[:space:]]+PRIVATE[[:space:]]+KEY-----) ]]; then
-        return 0
+    if printf '%s' "$text" | check_payload_stream; then
+        return 1
     fi
-    if printf '%s\n' "$text" | grep -qi "passwordManagerHint"; then
-        return 0
-    fi
-    return 1
+    return 0
 }
 
-# Watcher CLIPBOARD_STATE evaluation (provided by wl-paste --watch)
+# Watcher CLIPBOARD_STATE evaluation (used by Island.qml watchers)
 check_watch() {
     local state="${CLIPBOARD_STATE:-}"
     case "$state" in
@@ -40,25 +53,21 @@ check_watch() {
     esac
 }
 
-# Live MIME inspection (fails closed)
+# Live MIME inspection (fails closed; never used by gps-clip-store offer-bound path)
 check_live_mime() {
-    # Missing wl-paste: reject (exit 1)
     if ! command -v wl-paste >/dev/null 2>&1; then
         return 1
     fi
 
-    # Nonzero wl-paste --list-types exit: reject (exit 1)
     local types
     if ! types=$(wl-paste --list-types </dev/null 2>/dev/null); then
         return 1
     fi
 
-    # Empty or unavailable MIME metadata: reject (exit 1)
     if [[ -z "${types//[[:space:]]/}" ]]; then
         return 1
     fi
 
-    # Password manager hint: reject (exit 1)
     if printf '%s\n' "$types" | is_sensitive_types; then
         return 1
     fi
@@ -67,7 +76,6 @@ check_live_mime() {
 }
 
 check_allowed() {
-    # If explicit types are passed as arguments, check them
     if [[ "$#" -gt 0 ]]; then
         if printf '%s\n' "$@" | is_sensitive_types; then
             return 1
@@ -97,27 +105,172 @@ check_types() {
     fi
 }
 
+check_offer() {
+    python3 - "$@" <<'PY'
+import json
+import os
+import re
+import sys
+
+meta_fd = None
+payload_fd = None
+payload_file = None
+
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--meta-fd" and i + 1 < len(args):
+        meta_fd = int(args[i + 1])
+        i += 2
+    elif a == "--payload-fd" and i + 1 < len(args):
+        payload_fd = int(args[i + 1])
+        i += 2
+    elif a == "--payload-file" and i + 1 < len(args):
+        payload_file = args[i + 1]
+        i += 2
+    else:
+        print("outcome=rejected_malformed_mime", file=sys.stderr)
+        sys.exit(2)
+
+if meta_fd is None:
+    env_fd = os.environ.get("GPS_CLIP_OFFER_META_FD", "")
+    if not env_fd.isdigit() or int(env_fd) < 3:
+        print("outcome=rejected_missing_mime", file=sys.stderr)
+        sys.exit(2)
+    meta_fd = int(env_fd)
+
+try:
+    with os.fdopen(meta_fd, "rb", closefd=False) as f:
+        raw_meta = f.read(32769)
+except OSError:
+    print("outcome=rejected_missing_mime", file=sys.stderr)
+    sys.exit(2)
+
+if not raw_meta or len(raw_meta) > 32768:
+    print("outcome=rejected_malformed_mime", file=sys.stderr)
+    sys.exit(2)
+
+try:
+    meta = json.loads(raw_meta.decode("utf-8"))
+except (UnicodeDecodeError, json.JSONDecodeError):
+    print("outcome=rejected_malformed_mime", file=sys.stderr)
+    sys.exit(2)
+
+if not isinstance(meta, dict):
+    print("outcome=rejected_malformed_mime", file=sys.stderr)
+    sys.exit(2)
+
+if (meta.get("version") != 1
+        or type(meta.get("offer_seq")) is not int
+        or meta["offer_seq"] < 1
+        or meta.get("state") != "data"):
+    print("outcome=rejected_malformed_mime", file=sys.stderr)
+    sys.exit(2)
+
+offered = meta.get("offered_mimes")
+selected = meta.get("selected_mime")
+if (not isinstance(offered, list) or not offered or len(offered) > 256
+        or not isinstance(selected, str) or not selected):
+    print("outcome=rejected_missing_mime" if offered == [] else "outcome=rejected_malformed_mime", file=sys.stderr)
+    sys.exit(2)
+
+X11_TEXT_ATOMS = {"UTF8_STRING", "TEXT", "STRING", "COMPOUND_TEXT"}
+TOKEN_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
+SENSITIVE_RE = re.compile(r"(passwordManagerHint|password-manager-hint|x-passwordmanager)", re.IGNORECASE)
+
+def valid_mime(m):
+    if not isinstance(m, str) or not m or len(m) > 256:
+        return False
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in m):
+        return False
+    if m in X11_TEXT_ATOMS:
+        return True
+    main = m.split(";", 1)[0]
+    return TOKEN_RE.fullmatch(main) is not None
+
+for m in offered:
+    if not isinstance(m, str) or not m:
+        print("outcome=rejected_malformed_mime", file=sys.stderr)
+        sys.exit(2)
+    if SENSITIVE_RE.search(m):
+        print("outcome=rejected_sensitive_mime", file=sys.stderr)
+        sys.exit(1)
+    if not valid_mime(m):
+        print("outcome=rejected_malformed_mime", file=sys.stderr)
+        sys.exit(2)
+
+if selected not in offered:
+    print("outcome=rejected_malformed_mime", file=sys.stderr)
+    sys.exit(2)
+
+is_text = selected in X11_TEXT_ATOMS or selected.lower().startswith("text/")
+is_image = selected.lower().startswith("image/")
+if not (is_text or is_image):
+    print("outcome=rejected_non_text", file=sys.stderr)
+    sys.exit(1)
+
+payload = None
+if payload_fd is not None:
+    try:
+        os.lseek(payload_fd, 0, os.SEEK_SET)
+    except OSError:
+        pass
+    try:
+        with os.fdopen(payload_fd, "rb", closefd=False) as pf:
+            payload = pf.read(1048577)
+    except OSError:
+        print("outcome=rejected_store_error", file=sys.stderr)
+        sys.exit(1)
+elif payload_file is not None:
+    try:
+        with open(payload_file, "rb") as pf:
+            payload = pf.read(1048577)
+    except OSError:
+        print("outcome=rejected_store_error", file=sys.stderr)
+        sys.exit(1)
+
+if payload is not None:
+    if len(payload) == 0 or len(payload) > 1048576:
+        print("outcome=rejected_size", file=sys.stderr)
+        sys.exit(1)
+    if is_text:
+        patterns = (
+            rb"gh[pousr]_[A-Za-z0-9_]{20,}",
+            rb"sk_[A-Za-z0-9_]{20,}",
+            rb"ey[A-Za-z0-9_-]{20,}\.ey[A-Za-z0-9_-]{20,}",
+            rb"\$2[aby]\$[0-9]{2}\$",
+            rb"-----BEGIN[ \t\r\n]+[A-Z \t]+PRIVATE[ \t]+KEY-----",
+        )
+        for pat in patterns:
+            if re.search(pat, payload):
+                print("outcome=rejected_sensitive_payload", file=sys.stderr)
+                sys.exit(1)
+        if re.search(rb"passwordmanagerhint", payload, re.IGNORECASE):
+            print("outcome=rejected_sensitive_payload", file=sys.stderr)
+            sys.exit(1)
+
+sys.exit(0)
+PY
+}
+
 check_ipc() {
     local kind="${1:-text}"
     local preview="${2:-}"
     local max_len=300
 
-    # 1. Preview payload must not exceed validator inspection limit
     if [[ ${#preview} -gt $max_len ]]; then
         return 1
     fi
 
-    # 2. Payload itself must not contain sensitive tokens/keys
     if is_sensitive_text "$preview"; then
         return 1
     fi
 
-    # 3. Live clipboard MIME inspection must succeed and be non-sensitive
     if ! check_live_mime; then
         return 1
     fi
 
-    # 4. Payload must not be unrelated to active clipboard content
     if [[ "$kind" == "image" ]]; then
         local types
         types=$(wl-paste --list-types </dev/null 2>/dev/null || true)
@@ -125,11 +278,9 @@ check_ipc() {
             return 1
         fi
     else
-        # For text payloads: if preview is provided, verify it against actual clipboard text
         if [[ -n "$preview" ]]; then
             local clip_head
             clip_head=$(wl-paste --type text </dev/null 2>/dev/null | head -c 500 || true)
-            # Normalize whitespace for comparison
             local norm_preview
             norm_preview=$(printf '%s' "$preview" | tr '\n\t' '  ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
             local norm_clip
@@ -152,6 +303,10 @@ case "$CMD" in
         else
             exit 1
         fi
+        ;;
+    check-offer)
+        shift || true
+        check_offer "$@"
         ;;
     check|is-allowed)
         shift || true
@@ -187,10 +342,18 @@ case "$CMD" in
         ;;
     check-payload)
         shift || true
-        if is_sensitive_text "${1:-}"; then
-            exit 1
+        if [[ "${1:-}" == "--stdin" ]]; then
+            check_payload_stream
+            exit $?
+        elif [[ "${1:-}" == "--file" && -n "${2:-}" ]]; then
+            check_payload_stream < "$2"
+            exit $?
         else
-            exit 0
+            if is_sensitive_text "${1:-}"; then
+                exit 1
+            else
+                exit 0
+            fi
         fi
         ;;
     *)

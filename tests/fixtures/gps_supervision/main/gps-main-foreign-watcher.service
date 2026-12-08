@@ -1,0 +1,8 @@
+[Unit]
+Description=Independent same-UID device watcher in the guest
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /fixture/main/foreign.py
+Slice=app.slice
+Restart=no

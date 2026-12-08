@@ -1,0 +1,103 @@
+--- a/src/services/notifications/server.cpp
++++ b/src/services/notifications/server.cpp
+@@ -4,6 +4,7 @@
+ #include <qcontainerfwd.h>
+ #include <qcoreapplication.h>
+ #include <qdbusconnection.h>
++#include <qdbusconnectioninterface.h>
+ #include <qdbusmetatype.h>
+ #include <qdbusservicewatcher.h>
+ #include <qlogging.h>
+@@ -39,24 +40,40 @@
+ 		return;
+ 	}
+ 
+-	if (!bus.registerObject("/org/freedesktop/Notifications", this)) {
++	constexpr auto* service = "org.freedesktop.Notifications";
++	constexpr auto* path = "/org/freedesktop/Notifications";
++	if (!bus.registerObject(path, this)) {
+ 		qCWarning(logNotifications) << "Could not register Notification server object with DBus. "
+ 		                               "Notification server will not work.";
+ 		return;
+ 	}
+ 
++	this->serviceWatcher.setWatchMode(QDBusServiceWatcher::WatchForOwnerChange);
++	this->serviceWatcher.addWatchedService(service);
++	this->serviceWatcher.setConnection(bus);
+ 	QObject::connect(
+ 	    &this->serviceWatcher,
+-	    &QDBusServiceWatcher::serviceUnregistered,
++	    &QDBusServiceWatcher::serviceOwnerChanged,
+ 	    this,
+-	    &NotificationServer::onServiceUnregistered
++	    [bus](const QString&, const QString& oldOwner, const QString&) mutable {
++		    if (oldOwner == bus.baseService()) bus.unregisterObject(path);
++	    }
+ 	);
+ 
+-	this->serviceWatcher.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
+-	this->serviceWatcher.addWatchedService("org.freedesktop.Notifications");
+-	this->serviceWatcher.setConnection(bus);
+-
+-	NotificationServer::tryRegister();
++	auto result = bus.interface()->registerService(
++	    service,
++	    QDBusConnectionInterface::DontQueueService,
++	    QDBusConnectionInterface::DontAllowReplacement
++	);
++
++	if (result.isValid() && result.value() == QDBusConnectionInterface::ServiceRegistered) {
++		qCInfo(logNotifications) << "Registered notification server with dbus.";
++	} else {
++		bus.unregisterObject(path);
++		qCWarning(logNotifications)
++		    << "Could not register notification server at org.freedesktop.Notifications. "
++		       "Notification registration requires an explicit Island restart.";
++	}
+ }
+ 
+ NotificationServer* NotificationServer::instance() {
+@@ -112,27 +129,6 @@
+ 	notification->retainedDestroy();
+ }
+ 
+-void NotificationServer::tryRegister() {
+-	auto bus = QDBusConnection::sessionBus();
+-	auto success = bus.registerService("org.freedesktop.Notifications");
+-
+-	if (success) {
+-		qCInfo(logNotifications) << "Registered notification server with dbus.";
+-	} else {
+-		qCWarning(
+-		    logNotifications
+-		) << "Could not register notification server at org.freedesktop.Notifications, presumably "
+-		     "because one is already registered.";
+-		qCWarning(
+-		    logNotifications
+-		) << "Registration will be attempted again if the active service is unregistered.";
+-	}
+-}
+-void NotificationServer::onServiceUnregistered(const QString& /*unused*/) {
+-	qCDebug(logNotifications) << "Active notification server unregistered, attempting registration";
+-	NotificationServer::tryRegister();
+-}
+-
+ void NotificationServer::CloseNotification(uint id) {
+ 	auto* notification = this->idMap.value(id);
+ 
+--- a/src/services/notifications/server.hpp
++++ b/src/services/notifications/server.hpp
+@@ -64,13 +64,8 @@
+ 	void NotificationReplied(quint32 id, QString replyText);
+ 	// NOLINTEND
+ 
+-private slots:
+-	static void onServiceUnregistered(const QString& service);
+-
+ private:
+ 	explicit NotificationServer();
+-
+-	static void tryRegister();
+ 
+ 	QDBusServiceWatcher serviceWatcher;
+ 	quint32 nextId = 1;

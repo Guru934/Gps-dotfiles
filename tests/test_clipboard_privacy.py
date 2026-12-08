@@ -362,17 +362,41 @@ exit 0
     # 4. History Pause Behavior Preservation
     # ──────────────────────────────────────────────────────────────────────────
 
+    def _run_store(self, payload, mimes=("text/plain", "UTF8_STRING"), selected="text/plain"):
+        meta = json.dumps({
+            "version": 1,
+            "offer_seq": 1,
+            "state": "data",
+            "selected_mime": selected,
+            "offered_mimes": list(mimes),
+        }).encode("utf-8")
+        r_fd, w_fd = os.pipe()
+        os.write(w_fd, meta)
+        os.close(w_fd)
+        env = self.env.copy()
+        env["GPS_CLIP_OFFER_META_FD"] = str(r_fd)
+        try:
+            return subprocess.run(
+                [str(CLIP_STORE_SCRIPT)],
+                input=payload,
+                env=env,
+                pass_fds=(r_fd,),
+                capture_output=True,
+            )
+        finally:
+            os.close(r_fd)
+
     def test_history_pause_behavior_preserved(self):
         """History pause flag suppresses storage, independent of preview behavior."""
         # 1. Stored when unpaused
-        p1 = subprocess.run([str(CLIP_STORE_SCRIPT)], input=b"Entry 1", env=self.env)
+        p1 = self._run_store(b"Entry 1")
         self.assertEqual(p1.returncode, 0)
         self.assertTrue(self.cliphist_log.exists())
 
         # 2. Suppressed when paused
         (self.state_dir / "clipboard_paused").touch()
         self.cliphist_log.unlink()
-        p2 = subprocess.run([str(CLIP_STORE_SCRIPT)], input=b"Entry 2", env=self.env)
+        p2 = self._run_store(b"Entry 2")
         self.assertEqual(p2.returncode, 0)
         self.assertFalse(self.cliphist_log.exists())
 

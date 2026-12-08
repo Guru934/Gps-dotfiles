@@ -1,0 +1,15 @@
+[Unit]
+Description=GPS fixture admission %i
+Requisite=gps-probe-envelope.target gps-probe-compositor@a.service
+After=gps-probe-envelope.target gps-probe-compositor@a.service
+StopPropagatedFrom=gps-probe-envelope.target
+Wants=gps-probe-role@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /fixture/fixture.py admit %i
+Slice=gpsprobe.slice
+Restart=no
+TimeoutStartSec=30
+TimeoutStopSec=3

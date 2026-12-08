@@ -38,20 +38,122 @@ class WatcherRecoveryTests(unittest.TestCase):
         self.assertIn("onExited:", self.qml_content)
         self.assertIn("Component.onDestruction:", self.qml_content)
 
-    def test_backoff_calculation_bounded(self):
-        """Verify backoff mathematical curve: 1s, 2s, 4s, 8s, 16s, capped at 30s."""
-        delays = []
-        for attempt in range(10):
-            delay = min(30000, int(1000 * (2 ** attempt)))
-            delays.append(delay)
+    def run_watcher_handlers(self, scenario):
+        # Run the real QML JavaScript handlers with deterministic Process and
+        # Timer doubles. A stop is asynchronous, as with QuickShell's Process.
+        def handler(signature):
+            pattern = r"^(?P<indent> *)" + re.escape(signature) + r" \{\n(.*?)^(?P=indent)\}"
+            match = re.search(pattern, self.qml_content, re.MULTILINE | re.DOTALL)
+            self.assertIsNotNone(match, signature)
+            return match.group(2)
 
-        self.assertEqual(delays[0], 1000)
-        self.assertEqual(delays[1], 2000)
-        self.assertEqual(delays[2], 4000)
-        self.assertEqual(delays[3], 8000)
-        self.assertEqual(delays[4], 16000)
-        self.assertEqual(delays[5], 30000)
-        self.assertEqual(delays[6], 30000)
+        script = """
+        const assert = require("node:assert/strict")
+        const console = { log() {}, warn() {} }
+        function session() {
+            const root = { shuttingDown: false, watcherRestartCount: 0,
+                           watcherRestartRequested: false, maxWatcherRestarts: 5,
+                           watcherRestartDelay: 1000 }
+            let live = true, starts = 1, stops = 0
+            const watcherProc = {
+                get running() { return live },
+                set running(value) {
+                    if (value && !live) { live = true; starts++ }
+                    if (!value && live) stops++
+                }
+            }
+            const timer = () => ({
+                running: false,
+                start() { this.running = true },
+                restart() { this.running = true },
+                stop() { this.running = false }
+            })
+            const watcherRestartTimer = timer(), watcherStabilityTimer = timer()
+        """
+        script += "\n".join([
+            "function requestRestart() {" + handler("function restartWatcher(): string") + "}",
+            "function exited(exitCode, exitStatus) {" + handler("onExited: (exitCode, exitStatus) =>") + "}",
+            "function runningChanged() {" + handler("onRunningChanged:") + "}",
+            "function onRetry() {" + handler("onTriggered:") + "}",
+            "function destroy() {" + handler("Component.onDestruction:") + "}",
+        ])
+        script += """
+            return {
+                requestRestart, destroy,
+                exit(code = 0) { live = false; exited(code, 0); runningChanged() },
+                failToStart() { live = false; runningChanged() },
+                retry() {
+                    assert.equal(watcherRestartTimer.running, true)
+                    watcherRestartTimer.stop()
+                    onRetry()
+                },
+                get starts() { return starts },
+                get stops() { return stops },
+                get pending() { return root.watcherRestartRequested || watcherRestartTimer.running },
+                get delay() { return root.watcherRestartDelay }
+            }
+        }
+        """
+        res = subprocess.run(
+            ["node", "-e", script + scenario], capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_crashes_retry_five_times_with_backoff(self):
+        self.run_watcher_handlers("""
+            const owner = session()
+            for (const delay of [1000, 2000, 4000, 8000, 16000]) {
+                owner.exit(1)
+                assert.equal(owner.delay, delay)
+                owner.retry()
+            }
+            owner.exit(1)
+            assert.equal(owner.pending, false)
+            assert.equal(owner.starts, 6)
+        """)
+
+    def test_repeated_manual_restarts_wait_for_the_owned_child(self):
+        self.run_watcher_handlers("""
+            const owner = session(), foreign = session()
+            for (let cycle = 0; cycle < 3; cycle++) {
+                owner.requestRestart()
+                owner.requestRestart()
+                assert.equal(owner.starts, cycle + 1)
+                assert.equal(owner.stops, cycle + 1)
+                owner.exit()
+                assert.equal(owner.pending, false)
+                assert.equal(owner.starts, cycle + 2)
+            }
+            assert.equal(foreign.starts, 1)
+            assert.equal(foreign.stops, 0)
+        """)
+
+    def test_destruction_cancels_queued_restarts(self):
+        self.run_watcher_handlers("""
+            const owner = session()
+            owner.requestRestart()
+            owner.destroy()
+            owner.exit()
+            assert.equal(owner.pending, false)
+            assert.equal(owner.starts, 1)
+            assert.equal(JSON.parse(owner.requestRestart()).ok, false)
+
+            const crashed = session()
+            crashed.exit(1)
+            crashed.destroy()
+            assert.equal(crashed.pending, false)
+            assert.equal(crashed.starts, 1)
+        """)
+
+    def test_failed_exec_allows_another_explicit_restart(self):
+        self.run_watcher_handlers("""
+            const owner = session()
+            owner.requestRestart()
+            owner.failToStart()
+            assert.equal(owner.pending, false)
+            owner.requestRestart()
+            assert.equal(owner.starts, 2)
+        """)
 
     def test_ipc_handler_reports_watcher_recovery_state(self):
         """IPC status must report watcherRunning, watcherRestartCount, and watcherRestarting."""

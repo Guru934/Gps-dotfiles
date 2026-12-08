@@ -22,6 +22,7 @@ Scope {
 
     // Device watcher lifecycle and bounded backoff recovery
     property bool shuttingDown: false
+    property bool watcherRestartRequested: false
     property int watcherRestartCount: 0
     readonly property int maxWatcherRestarts: 5
     property int watcherRestartDelay: 1000
@@ -36,7 +37,6 @@ Scope {
                 console.log("[EventsService] Restarting device watcher (attempt " + (root.watcherRestartCount + 1) + "/" + root.maxWatcherRestarts + ")...")
                 root.watcherRestartCount++
                 watcherProc.running = true
-                watcherStabilityTimer.restart()
             }
         }
     }
@@ -82,7 +82,14 @@ Scope {
     Process {
         id: watcherProc
         command: [root.watcherScript]
+        environment: ({ "GPS_DEVICE_WATCHER_PARENT_PID": String(Quickshell.processId) })
         running: true
+        onStarted: watcherStabilityTimer.restart()
+        onRunningChanged: {
+            // A failed exec reports runningChanged without emitting exited.
+            if (!watcherProc.running)
+                root.watcherRestartRequested = false
+        }
         stdout: SplitParser {
             onRead: line => {
                 const clean = (line || "").trim()
@@ -94,8 +101,14 @@ Scope {
             }
         }
         onExited: (exitCode, exitStatus) => {
+            watcherStabilityTimer.stop()
             if (root.shuttingDown) {
                 console.log("[EventsService] Device watcher stopped cleanly during intentional shutdown.")
+                return
+            }
+            if (root.watcherRestartRequested) {
+                root.watcherRestartRequested = false
+                watcherProc.running = true
                 return
             }
 
@@ -108,8 +121,7 @@ Scope {
             const delay = Math.min(30000, 1000 * Math.pow(2, root.watcherRestartCount))
             root.watcherRestartDelay = delay
             console.log("[EventsService] Device watcher exited (code=" + exitCode + ", status=" + exitStatus + "). Scheduling restart in " + delay + "ms (attempt " + (root.watcherRestartCount + 1) + "/" + root.maxWatcherRestarts + ")")
-            watcherRestartTimer.interval = delay
-            watcherRestartTimer.start()
+            watcherRestartTimer.restart()
         }
     }
 
@@ -123,9 +135,7 @@ Scope {
         root.shuttingDown = true
         watcherRestartTimer.stop()
         watcherStabilityTimer.stop()
-        if (watcherProc.running) {
-            watcherProc.running = false
-        }
+        watcherProc.running = false
     }
 
     onBatPercentageChanged: root.checkPower()
@@ -246,15 +256,25 @@ Scope {
                 devState: root.devState,
                 watcherRunning: watcherProc.running,
                 watcherRestartCount: root.watcherRestartCount,
-                watcherRestarting: watcherRestartTimer.running
+                watcherRestarting: root.watcherRestartRequested || watcherRestartTimer.running
             })
         }
 
         function restartWatcher(): string {
-            root.watcherRestartCount = 0
-            watcherProc.running = false
-            watcherRestartTimer.interval = 100
-            watcherRestartTimer.start()
+            if (root.shuttingDown)
+                return JSON.stringify({ ok: false, error: "shutting down" })
+
+            if (!root.watcherRestartRequested) {
+                watcherRestartTimer.stop()
+                root.watcherRestartCount = 0
+                if (watcherProc.running) {
+                    // Wait for this Process's exit before launching its replacement.
+                    root.watcherRestartRequested = true
+                    watcherProc.running = false
+                } else {
+                    watcherProc.running = true
+                }
+            }
             return JSON.stringify({ ok: true, action: "restarting" })
         }
 

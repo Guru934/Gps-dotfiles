@@ -1,0 +1,9 @@
+[Unit]
+Description=Fake compositor %i
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 /fixture/fixture.py compositor %i
+Restart=no
+TimeoutStartSec=10
+TimeoutStopSec=3

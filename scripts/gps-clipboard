@@ -20,15 +20,48 @@ const CACHE_DIR = process.env.XDG_CACHE_HOME
 const PINNED_FILE = path.join(STATE_DIR, "clipboard_pinned.json");
 const SETTINGS_FILE = path.join(STATE_DIR, "clipboard_settings.json");
 const PAUSED_FLAG_FILE = path.join(STATE_DIR, "clipboard_paused");
+const CLEAR_EPOCH_FILE = path.join(STATE_DIR, "clipboard_clear_epoch");
+const STORE_LOCK_FILE = path.join(STATE_DIR, "clipboard_store.lock");
 const THUMBS_DIR = path.join(CACHE_DIR, "clip-thumbs");
 
 function ensureDirs() {
+    fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(THUMBS_DIR, { recursive: true, mode: 0o700 });
+}
+
+function ensureStateDirStrict() {
+    fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    const st = fs.lstatSync(STATE_DIR);
+    if (!st.isDirectory() || st.isSymbolicLink()) {
+        throw new Error("invalid_state_dir");
+    }
+}
+
+function atomicWriteFile(filePath, content) {
+    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     try {
-        fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    } catch (e) {}
-    try {
-        fs.mkdirSync(THUMBS_DIR, { recursive: true, mode: 0o700 });
-    } catch (e) {}
+        fs.writeFileSync(fd, content, "utf8");
+        fs.fsyncSync(fd);
+    } finally {
+        fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, filePath);
+}
+
+function runUnderStoreLock(op, extraArgs = []) {
+    ensureStateDirStrict();
+    const res = spawnSync(
+        "flock",
+        [STORE_LOCK_FILE, process.execPath, __filename, "--locked-op", op, ...extraArgs],
+        { encoding: "utf8" }
+    );
+    if (res.error) {
+        throw res.error;
+    }
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    process.exit(res.status === null ? 1 : res.status);
 }
 
 function loadPinned() {
@@ -43,45 +76,122 @@ function loadPinned() {
 
 function savePinned(store) {
     ensureDirs();
-    const tmp = PINNED_FILE + ".tmp." + Date.now();
-    fs.writeFileSync(tmp, CS.serializeJson(store), { mode: 0o600 });
-    fs.renameSync(tmp, PINNED_FILE);
+    atomicWriteFile(PINNED_FILE, CS.serializeJson(store));
 }
 
-function isPaused() {
+function readSettingsStrict() {
+    let st;
     try {
-        if (fs.existsSync(PAUSED_FLAG_FILE)) return true;
-        if (fs.existsSync(SETTINGS_FILE)) {
-            const data = fs.readFileSync(SETTINGS_FILE, "utf8");
-            const s = CS.deserializeJson(data, {});
-            return Boolean(s.paused);
+        st = fs.lstatSync(SETTINGS_FILE);
+    } catch (e) {
+        if (e.code === "ENOENT") {
+            return null;
         }
-    } catch (e) {}
-    return false;
+        throw new Error("settings_unreadable");
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error("invalid_settings");
+    }
+    let parsed;
+    try {
+        const raw = fs.readFileSync(SETTINGS_FILE, "utf8");
+        parsed = JSON.parse(raw);
+    } catch (e) {
+        throw new Error("invalid_settings");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("invalid_settings");
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, "paused") && typeof parsed.paused !== "boolean") {
+        throw new Error("invalid_settings");
+    }
+    return parsed;
 }
 
-function setPaused(val) {
-    ensureDirs();
+function readPausedFlagStrict() {
+    let st;
+    try {
+        st = fs.lstatSync(PAUSED_FLAG_FILE);
+    } catch (e) {
+        if (e.code === "ENOENT") {
+            return false;
+        }
+        throw new Error("pause_flag_unreadable");
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error("invalid_pause_flag");
+    }
+    return true;
+}
+
+function isPausedStrict() {
+    const flag = readPausedFlagStrict();
+    const settings = readSettingsStrict();
+    return Boolean(flag || (settings && settings.paused));
+}
+
+function setPausedStrict(val) {
+    ensureStateDirStrict();
     const paused = Boolean(val);
-    try {
-        if (paused) {
-            fs.writeFileSync(PAUSED_FLAG_FILE, "1", { mode: 0o600 });
-        } else {
-            if (fs.existsSync(PAUSED_FLAG_FILE)) fs.unlinkSync(PAUSED_FLAG_FILE);
+    const existing = readSettingsStrict();
+    const settings = existing ? { ...existing } : CS.createDefaultSettings();
+
+    if (paused) {
+        atomicWriteFile(PAUSED_FLAG_FILE, "1");
+    } else {
+        try {
+            fs.unlinkSync(PAUSED_FLAG_FILE);
+        } catch (e) {
+            if (e.code !== "ENOENT") {
+                throw e;
+            }
         }
-        let settings = CS.createDefaultSettings();
-        if (fs.existsSync(SETTINGS_FILE)) {
-            settings = CS.deserializeJson(fs.readFileSync(SETTINGS_FILE, "utf8"), settings);
-        }
-        settings.paused = paused;
-        const tmp = SETTINGS_FILE + ".tmp." + Date.now();
-        fs.writeFileSync(tmp, CS.serializeJson(settings), { mode: 0o600 });
-        fs.renameSync(tmp, SETTINGS_FILE);
-    } catch (e) {}
+    }
+
+    settings.paused = paused;
+    atomicWriteFile(SETTINGS_FILE, CS.serializeJson(settings));
     return paused;
 }
 
+function bumpClearEpochStrict() {
+    ensureStateDirStrict();
+    let current = 0;
+    let st = null;
+    try {
+        st = fs.lstatSync(CLEAR_EPOCH_FILE);
+    } catch (e) {
+        if (e.code !== "ENOENT") {
+            throw e;
+        }
+    }
+    if (st !== null) {
+        if (st.isSymbolicLink() || !st.isFile()) {
+            throw new Error("invalid_clear_epoch");
+        }
+        const raw = fs.readFileSync(CLEAR_EPOCH_FILE, "utf8").trim();
+        if (!/^[0-9]+$/.test(raw)) {
+            throw new Error("corrupt_clear_epoch");
+        }
+        current = Number(raw);
+    }
+    const nextEpoch = current + 1;
+    atomicWriteFile(CLEAR_EPOCH_FILE, `${nextEpoch}\n`);
+    return nextEpoch;
+}
+
+function failJson(errorCode, extra = {}) {
+    console.error(JSON.stringify({ ok: false, error: errorCode, ...extra }));
+    process.exit(1);
+}
+
 function cmdList() {
+    let paused;
+    try {
+        paused = isPausedStrict();
+    } catch (e) {
+        failJson(e.message || "invalid_settings");
+    }
+
     let output = "";
     try {
         output = execFileSync("cliphist", ["list"], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
@@ -92,9 +202,7 @@ function cmdList() {
     const history = CS.parseList(output, 200);
     const pinnedStore = loadPinned();
     const merged = CS.mergeHistoryAndPins(history, pinnedStore);
-    const paused = isPaused();
 
-    // Check thumbnail presence for image entries
     ensureDirs();
     merged.forEach(item => {
         if (item.isImage && item.id > 0) {
@@ -126,7 +234,6 @@ function cmdCopy(idArg) {
         process.exit(1);
     }
 
-    // Try decoding via cliphist first
     try {
         const decode = spawn("cliphist", ["decode", String(id)]);
         const chunks = [];
@@ -188,12 +295,10 @@ function cmdDelete(idArg) {
         process.exit(1);
     }
 
-    // Unpin if pinned
     const pinnedStore = loadPinned();
     CS.removePin(pinnedStore, id);
     savePinned(pinnedStore);
 
-    // Delete from cliphist
     try {
         const listOut = execFileSync("cliphist", ["list"], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
         const lines = listOut.split("\n");
@@ -203,11 +308,10 @@ function cmdDelete(idArg) {
         });
 
         if (match) {
-            const del = spawnSync("cliphist", ["delete"], { input: match + "\n", encoding: "utf8" });
+            spawnSync("cliphist", ["delete"], { input: match + "\n", encoding: "utf8" });
         }
     } catch (e) {}
 
-    // Clean up cached thumbnail if present
     try {
         const thumb = path.join(THUMBS_DIR, `${id}.png`);
         if (fs.existsSync(thumb)) fs.unlinkSync(thumb);
@@ -226,7 +330,6 @@ function cmdPin(idArg) {
     let preview = "";
     let kind = "text";
 
-    // Find the item in cliphist list
     try {
         const listOut = execFileSync("cliphist", ["list"], { encoding: "utf8" });
         const lines = listOut.split("\n");
@@ -250,36 +353,95 @@ function cmdPin(idArg) {
     console.log(JSON.stringify({ ok: true, id: id, pinned: res.pinned, totalPinned: res.count }));
 }
 
-function cmdClear() {
+function lockedClear() {
     try {
-        execFileSync("cliphist", ["wipe"]);
-    } catch (e) {}
+        execFileSync("cliphist", ["wipe"], { stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+        failJson("wipe_failed", { cleared: false });
+    }
 
-    // Clean thumbnail cache
     try {
         if (fs.existsSync(THUMBS_DIR)) {
             const files = fs.readdirSync(THUMBS_DIR);
             for (const f of files) {
-                try { fs.unlinkSync(path.join(THUMBS_DIR, f)); } catch (e) {}
+                try {
+                    fs.unlinkSync(path.join(THUMBS_DIR, f));
+                } catch (e) {
+                    if (e.code !== "ENOENT") {
+                        throw e;
+                    }
+                }
             }
         }
-    } catch (e) {}
+    } catch (e) {
+        failJson("thumb_wipe_failed", { cleared: false });
+    }
 
-    console.log(JSON.stringify({ ok: true, cleared: true }));
+    let epoch;
+    try {
+        epoch = bumpClearEpochStrict();
+    } catch (e) {
+        failJson("clear_epoch_failed", { cleared: false });
+    }
+
+    console.log(JSON.stringify({ ok: true, cleared: true, epoch: epoch }));
+}
+
+function cmdClear() {
+    try {
+        runUnderStoreLock("clear");
+    } catch (e) {
+        failJson("clear_lock_failed", { cleared: false });
+    }
+}
+
+function lockedPause(sub = "toggle") {
+    try {
+        const current = isPausedStrict();
+        if (!sub || sub === "toggle") {
+            setPausedStrict(!current);
+        } else if (sub === "on" || sub === "1" || sub === "true") {
+            setPausedStrict(true);
+        } else if (sub === "off" || sub === "0" || sub === "false") {
+            setPausedStrict(false);
+        } else if (sub === "status") {
+            // Validate and report without mutating
+        } else {
+            failJson("invalid_pause_action");
+        }
+        console.log(JSON.stringify({ ok: true, paused: isPausedStrict() }));
+    } catch (e) {
+        failJson(e.message || "pause_failed");
+    }
 }
 
 function cmdPause(sub = "toggle") {
-    const current = isPaused();
-    if (!sub || sub === "toggle") {
-        setPaused(!current);
-    } else if (sub === "on" || sub === "1" || sub === "true") {
-        setPaused(true);
-    } else if (sub === "off" || sub === "0" || sub === "false") {
-        setPaused(false);
-    } else if (sub === "status") {
-        // Just report current status without changing
+    try {
+        runUnderStoreLock("pause", [sub]);
+    } catch (e) {
+        failJson("pause_lock_failed");
     }
-    console.log(JSON.stringify({ ok: true, paused: isPaused() }));
+}
+
+function cmdStatus() {
+    try {
+        runUnderStoreLock("status");
+    } catch (e) {
+        failJson("status_lock_failed");
+    }
+}
+
+function lockedStatus() {
+    try {
+        const paused = isPausedStrict();
+        console.log(JSON.stringify({
+            ok: true,
+            paused: paused,
+            pinnedCount: loadPinned().pinned.length
+        }));
+    } catch (e) {
+        failJson(e.message || "invalid_settings");
+    }
 }
 
 function cmdThumb(idArg) {
@@ -310,37 +472,46 @@ function cmdThumb(idArg) {
 const args = process.argv.slice(2);
 const action = args[0] || "list";
 
-switch (action) {
-    case "list":
-        cmdList();
-        break;
-    case "copy":
-        cmdCopy(args[1]);
-        break;
-    case "delete":
-        cmdDelete(args[1]);
-        break;
-    case "pin":
-        cmdPin(args[1]);
-        break;
-    case "clear":
-    case "wipe":
-        cmdClear();
-        break;
-    case "pause":
-        cmdPause(args[1] || "toggle");
-        break;
-    case "thumb":
-        cmdThumb(args[1]);
-        break;
-    case "status":
-        console.log(JSON.stringify({
-            ok: true,
-            paused: isPaused(),
-            pinnedCount: loadPinned().pinned.length
-        }));
-        break;
-    default:
-        console.error(`Usage: gps-clipboard <list|copy <id>|delete <id>|pin <id>|clear|pause [on|off|toggle]|thumb <id>|status>`);
-        process.exit(1);
+if (action === "--locked-op") {
+    const op = args[1];
+    if (op === "clear") {
+        lockedClear();
+    } else if (op === "pause") {
+        lockedPause(args[2] || "toggle");
+    } else if (op === "status") {
+        lockedStatus();
+    } else {
+        failJson("invalid_locked_op");
+    }
+} else {
+    switch (action) {
+        case "list":
+            cmdList();
+            break;
+        case "copy":
+            cmdCopy(args[1]);
+            break;
+        case "delete":
+            cmdDelete(args[1]);
+            break;
+        case "pin":
+            cmdPin(args[1]);
+            break;
+        case "clear":
+        case "wipe":
+            cmdClear();
+            break;
+        case "pause":
+            cmdPause(args[1] || "toggle");
+            break;
+        case "thumb":
+            cmdThumb(args[1]);
+            break;
+        case "status":
+            cmdStatus();
+            break;
+        default:
+            console.error(`Usage: gps-clipboard <list|copy <id>|delete <id>|pin <id>|clear|pause [on|off|toggle]|thumb <id>|status>`);
+            process.exit(1);
+    }
 }

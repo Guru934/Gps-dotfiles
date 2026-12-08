@@ -1,0 +1,9 @@
+[Unit]
+Description=Independent application fixture
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 /fixture/fixture.py compositor app
+Restart=no
+TimeoutStartSec=10
+TimeoutStopSec=3

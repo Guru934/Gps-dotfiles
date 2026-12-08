@@ -1,56 +1,297 @@
-#!/usr/bin/env bash
-# gps-clip-store — Privacy-preserving clipboard watcher wrapper for GPS.
-# Invoked by wl-paste --watch to filter sensitive entries and enforce limits
-# before storing in cliphist.
-set -euo pipefail
+#!/usr/bin/env python3
+"""gps-clip-store — Offer-consistent, pause/clear-serialized clipboard store wrapper for GPS.
 
-# 1. Graceful exit if cliphist is missing
-if ! command -v cliphist >/dev/null 2>&1; then
-    exit 0
-fi
+Requires offer-bound MIME metadata on GPS_CLIP_OFFER_META_FD.
+Never downgrades to a separate wl-paste --list-types query.
+"""
 
-# 2. Check if clipboard history is paused
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/gps"
-if [[ -f "$STATE_DIR/clipboard_paused" ]]; then
-    exit 0
-fi
-if [[ -f "$STATE_DIR/clipboard_settings.json" ]]; then
-    if grep -q '"paused"[[:space:]]*:[[:space:]]*true' "$STATE_DIR/clipboard_settings.json" 2>/dev/null; then
-        exit 0
-    fi
-fi
+from contextlib import contextmanager
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
 
-# 3. Privacy filter: exclude password manager clipboard entries
-# Uses shared privacy policy (scripts/gps-clip-privacy check-watch) - fails closed
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GPS_PRIVACY="${SCRIPT_DIR}/gps-clip-privacy"
-if [[ -x "$GPS_PRIVACY" ]]; then
-    if ! "$GPS_PRIVACY" check-watch; then
-        exit 0
-    fi
-elif command -v gps-clip-privacy >/dev/null 2>&1; then
-    if ! gps-clip-privacy check-watch; then
-        exit 0
-    fi
-else
-    # Fail closed if privacy validator is missing
-    exit 0
-fi
+MAX_BYTES = 1048576
+MAX_META_BYTES = 32768
 
-# 4. Enforce 1 MB max entry size (1048576 bytes) & avoid partial/corrupt entries
-RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}/gps"
-mkdir -p -m 0700 "$RUN_DIR" 2>/dev/null || RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 
-TMP_ENTRY=$(mktemp "$RUN_DIR/clip_store.XXXXXX")
-trap 'rm -f "$TMP_ENTRY"' EXIT
+def emit_result(outcome):
+    raw_fd = os.environ.get("GPS_CLIP_RESULT_FD", "")
+    if raw_fd.isdigit() and int(raw_fd) > 2:
+        try:
+            os.write(int(raw_fd), f"outcome={outcome}\n".encode("ascii"))
+        except OSError:
+            pass
 
-# Read up to 1048577 bytes (1 MB + 1 byte) to detect overflow
-head -c 1048577 > "$TMP_ENTRY"
 
-SIZE=$(wc -c < "$TMP_ENTRY" 2>/dev/null || echo 0)
-if [[ "$SIZE" -eq 0 || "$SIZE" -gt 1048576 ]]; then
-    exit 0
-fi
+def state_dir_path():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.environ.get("HOME", ""), ".local/state")
+    return Path(base) / "gps"
 
-# 5. Store into cliphist with 200 items limit
-cliphist -max-items 200 store < "$TMP_ENTRY"
+
+def run_dir_path():
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return Path(base) / "gps"
+
+
+def ensure_private_dir(path):
+    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise OSError(errno.EACCES, "unsafe directory", str(path))
+
+
+@contextmanager
+def store_lock(sdir):
+    ensure_private_dir(sdir)
+    lock_path = sdir / "clipboard_store.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise OSError(errno.EACCES, "unsafe lock file", str(lock_path))
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def check_not_paused_strict(sdir):
+    """Fail closed if paused flag exists, settings are unreadable/invalid, or paused is true."""
+    paused_flag = sdir / "clipboard_paused"
+    try:
+        flag_info = paused_flag.lstat()
+        if stat.S_ISLNK(flag_info.st_mode) or not stat.S_ISREG(flag_info.st_mode):
+            return False, "rejected_invalid_settings"
+        return False, "rejected_paused"
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False, "rejected_invalid_settings"
+
+    settings_path = sdir / "clipboard_settings.json"
+    try:
+        s_info = settings_path.lstat()
+    except FileNotFoundError:
+        return True, None
+    except OSError:
+        return False, "rejected_invalid_settings"
+
+    if stat.S_ISLNK(s_info.st_mode) or not stat.S_ISREG(s_info.st_mode) or s_info.st_uid != os.geteuid():
+        return False, "rejected_invalid_settings"
+    try:
+        raw = settings_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False, "rejected_invalid_settings"
+
+    if not isinstance(data, dict):
+        return False, "rejected_invalid_settings"
+    if "paused" in data:
+        if type(data["paused"]) is not bool:
+            return False, "rejected_invalid_settings"
+        if data["paused"]:
+            return False, "rejected_paused"
+    return True, None
+
+
+def read_clear_epoch_strict(sdir):
+    epoch_path = sdir / "clipboard_clear_epoch"
+    try:
+        info = epoch_path.lstat()
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise ValueError("epoch unreadable") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        raise ValueError("epoch unsafe")
+    raw = epoch_path.read_text(encoding="utf-8").strip()
+    if not raw.isdigit():
+        raise ValueError("epoch corrupt")
+    return int(raw)
+
+
+def resolve_privacy_helper():
+    here_helper = Path(__file__).resolve().with_name("gps-clip-privacy")
+    if here_helper.is_file() and os.access(here_helper, os.X_OK):
+        return str(here_helper)
+    found = shutil.which("gps-clip-privacy")
+    return found
+
+
+def read_offer_meta_from_env():
+    raw_fd = os.environ.get("GPS_CLIP_OFFER_META_FD", "")
+    if not raw_fd.isdigit() or int(raw_fd) < 3:
+        return None
+    fd = int(raw_fd)
+    try:
+        with os.fdopen(fd, "rb", closefd=True) as stream:
+            data = stream.read(MAX_META_BYTES + 1)
+    except OSError:
+        return None
+    if not data or len(data) > MAX_META_BYTES:
+        return None
+    return data
+
+
+def run_privacy_check(privacy_bin, meta_bytes, payload_path):
+    r_fd, w_fd = os.pipe()
+    os.set_inheritable(r_fd, True)
+    with open(payload_path, "rb") as pf:
+        os.set_inheritable(pf.fileno(), True)
+        try:
+            proc = subprocess.Popen(
+                [privacy_bin, "check-offer", "--meta-fd", str(r_fd), "--payload-fd", str(pf.fileno())],
+                pass_fds=(r_fd, pf.fileno()),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+        finally:
+            os.close(r_fd)
+        try:
+            with os.fdopen(w_fd, "wb") as wf:
+                wf.write(meta_bytes)
+        except BrokenPipeError:
+            pass
+        _, stderr_bytes = proc.communicate(timeout=10)
+    if proc.returncode == 0:
+        return True, None, 0
+    outcome = "rejected_sensitive_mime"
+    for line in stderr_bytes.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("outcome="):
+            outcome = line.split("=", 1)[1].strip() or outcome
+            break
+    return False, outcome, proc.returncode
+
+
+def main():
+    if not shutil.which("cliphist"):
+        emit_result("rejected_no_cliphist")
+        return 0
+
+    privacy_bin = resolve_privacy_helper()
+    if not privacy_bin:
+        emit_result("rejected_missing_privacy")
+        return 1
+
+    # 1. Require offer-bound metadata; never fall back to wl-paste --list-types.
+    meta_bytes = read_offer_meta_from_env()
+    if meta_bytes is None:
+        emit_result("rejected_missing_mime")
+        return 1
+
+    # Validate metadata early (before reading stdin) using a quick pipe check on meta alone
+    r_fd, w_fd = os.pipe()
+    os.set_inheritable(r_fd, True)
+    try:
+        proc = subprocess.Popen(
+            [privacy_bin, "check-offer", "--meta-fd", str(r_fd)],
+            pass_fds=(r_fd,),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+    finally:
+        os.close(r_fd)
+    try:
+        with os.fdopen(w_fd, "wb") as wf:
+            wf.write(meta_bytes)
+    except BrokenPipeError:
+        pass
+    _, err_meta = proc.communicate(timeout=10)
+    if proc.returncode != 0:
+        outcome = "rejected_malformed_mime"
+        for line in err_meta.decode("utf-8", errors="replace").splitlines():
+            if line.startswith("outcome="):
+                outcome = line.split("=", 1)[1].strip() or outcome
+                break
+        emit_result(outcome)
+        return 1 if proc.returncode >= 2 else 0
+
+    sdir = state_dir_path()
+    try:
+        with store_lock(sdir):
+            ok_pause, pause_reason = check_not_paused_strict(sdir)
+            if not ok_pause:
+                emit_result(pause_reason)
+                return 1 if pause_reason == "rejected_invalid_settings" else 0
+            start_epoch = read_clear_epoch_strict(sdir)
+    except (OSError, ValueError):
+        emit_result("rejected_invalid_settings")
+        return 1
+
+    # 2. Read stdin into secure temp file WITHOUT holding the global store lock.
+    rdir = run_dir_path()
+    try:
+        ensure_private_dir(rdir)
+    except OSError:
+        rdir = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+        if not rdir.is_dir():
+            emit_result("rejected_store_error")
+            return 1
+
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="clip_store.", dir=str(rdir))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        total = 0
+        with os.fdopen(tmp_fd, "wb") as out:
+            while total <= MAX_BYTES:
+                chunk = sys.stdin.buffer.read(min(65536, (MAX_BYTES + 1) - total))
+                if not chunk:
+                    break
+                out.write(chunk)
+                total += len(chunk)
+
+        if total == 0 or total > MAX_BYTES:
+            emit_result("rejected_size")
+            return 0
+
+        # 3. Offer + content-based privacy filter before persistence.
+        allowed, outcome, rc = run_privacy_check(privacy_bin, meta_bytes, tmp_path)
+        if not allowed:
+            emit_result(outcome)
+            return 1 if rc >= 2 else 0
+
+        # 4. Storage barrier: re-check pause, settings validity, and clear epoch under lock.
+        try:
+            with store_lock(sdir):
+                ok_pause, pause_reason = check_not_paused_strict(sdir)
+                if not ok_pause:
+                    emit_result(pause_reason)
+                    return 1 if pause_reason == "rejected_invalid_settings" else 0
+                current_epoch = read_clear_epoch_strict(sdir)
+                if current_epoch != start_epoch:
+                    emit_result("rejected_cleared")
+                    return 0
+                with tmp_path.open("rb") as payload_in:
+                    store_res = subprocess.run(
+                        ["cliphist", "-max-items", "200", "-max-dedupe-search", "200", "store"],
+                        stdin=payload_in,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        timeout=15,
+                    )
+                if store_res.returncode != 0:
+                    emit_result("rejected_store_error")
+                    return 1
+        except (OSError, ValueError, subprocess.SubprocessError):
+            emit_result("rejected_store_error")
+            return 1
+
+        emit_result("stored")
+        return 0
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

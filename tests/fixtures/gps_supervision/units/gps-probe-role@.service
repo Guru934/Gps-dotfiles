@@ -1,0 +1,14 @@
+[Unit]
+Description=GPS inert foreground role %i
+Requisite=gps-probe-session@%i.service
+After=gps-probe-session@%i.service
+PartOf=gps-probe-session@%i.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 /fixture/fixture.py role %i
+Slice=gpsprobe.slice
+Restart=no
+KillMode=control-group
+TimeoutStartSec=30
+TimeoutStopSec=8

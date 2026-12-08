@@ -1,0 +1,8 @@
+[Unit]
+Description=Independent same-UID clipboard helper in the guest
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /fixture/clipboard/foreign.py
+Slice=app.slice
+Restart=no

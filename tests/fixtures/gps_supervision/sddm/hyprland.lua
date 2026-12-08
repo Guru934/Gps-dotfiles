@@ -1,0 +1,5 @@
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.config({ xwayland = { enabled = false }, misc = { disable_hyprland_logo = true }, debug = { disable_logs = false } })
+hl.on("hyprland.start", function ()
+    hl.exec_cmd([[exec >/run/user/4242/sddm-hook.log 2>&1; /usr/bin/uwsm finalize HYPRLAND_INSTANCE_SIGNATURE && exec /usr/bin/python3 /fixture/sddm/hook.py]])
+end)
