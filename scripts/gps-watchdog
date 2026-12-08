@@ -23,7 +23,9 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
+
+from gps_watchdog_lifecycle import Lifecycle, LifecycleError, auto_flag, configured_mode, find_process, runtime_paths
 
 
 def get_repo_root() -> Path:
@@ -33,13 +35,7 @@ def get_repo_root() -> Path:
 
 
 def get_runtime_dir() -> Path:
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if runtime and os.path.isdir(runtime):
-        base = Path(runtime) / "gps"
-    else:
-        base = Path(f"/tmp/gps-{os.getuid()}")
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    return runtime_paths()[0]
 
 
 def get_log_dir() -> Path:
@@ -122,7 +118,6 @@ class GpsWatchdog:
         self.mode = mode  # "observe" or "auto"
         self.repo_root = repo_root or get_repo_root()
         self.runtime_dir = runtime_dir or get_runtime_dir()
-        self.pid_file = self.runtime_dir / "watchdog.pid"
         self.logger = logger or WatchdogLogger(get_log_dir() / "watchdog.log")
         self.check_session_fn = check_session_fn or self._default_check_session
         self.find_pid_fn = find_pid_fn or self._default_find_pid
@@ -130,6 +125,9 @@ class GpsWatchdog:
         self.notify_fn = notify_fn or self._default_notify
         self.sleep_fn = sleep_fn or time.sleep
         self.running = True
+        self.lifecycle = None
+        self.token = None
+        self.children = []
 
         # Components to monitor
         self.components: Dict[str, ComponentState] = {
@@ -139,7 +137,6 @@ class GpsWatchdog:
                 restart_cmd=[
                     "/usr/bin/quickshell",
                     "--no-duplicate",
-                    "-d",
                     "-p",
                     str(self.repo_root / "island" / "IslandProduction.qml"),
                 ],
@@ -151,7 +148,6 @@ class GpsWatchdog:
                 restart_cmd=[
                     "/usr/bin/quickshell",
                     "--no-duplicate",
-                    "--daemonize",
                     "--path",
                     str(self.repo_root / "shell.qml"),
                 ],
@@ -166,7 +162,9 @@ class GpsWatchdog:
         }
 
     def _default_check_session(self) -> bool:
-        """Verify Hyprland compositor is running."""
+        """Verify the targeted Hyprland compositor is running."""
+        if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            return False
         try:
             res = subprocess.run(["hyprctl", "version"], capture_output=True, timeout=2)
             return res.returncode == 0
@@ -175,6 +173,10 @@ class GpsWatchdog:
 
     def _default_find_pid(self, pattern: str) -> Optional[int]:
         """Find alive process matching pattern for current UID via /proc scanning."""
+        if "IslandProduction" in pattern:
+            return find_process(Path("/usr/bin/quickshell"), self.repo_root / "island/IslandProduction.qml")
+        if "shell.qml" in pattern:
+            return find_process(Path("/usr/bin/quickshell"), self.repo_root / "shell.qml")
         my_uid = os.getuid()
         for pid_str in os.listdir("/proc"):
             if not pid_str.isdigit():
@@ -192,13 +194,7 @@ class GpsWatchdog:
                     continue
 
                 # Match known components specifically or fallback to pattern regex
-                if "IslandProduction" in pattern:
-                    if "quickshell" in args[0] and any("IslandProduction" in a for a in args):
-                        return pid
-                elif "shell.qml" in pattern:
-                    if "quickshell" in args[0] and any("shell.qml" in a for a in args):
-                        return pid
-                elif "gps-device-watcher" in pattern:
+                if "gps-device-watcher" in pattern:
                     if "python" in args[0] and any(a.endswith("gps-device-watcher") for a in args):
                         return pid
                 else:
@@ -217,40 +213,39 @@ class GpsWatchdog:
         env["QML2_IMPORT_PATH"] = str(self.repo_root)
         env["QML_IMPORT_PATH"] = str(self.repo_root)
         try:
-            subprocess.Popen(
-                cmd,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            # The lifecycle and startup descriptors are close-on-exec. If the
+            # watchdog dies during posix_spawn, the exec boundary still owns
+            # those locks until QuickShell has launched or exec has failed.
+            self._spawn_exec(cmd, env)
             return True
         except Exception as e:
             self.logger.log("ERROR", f"Failed to spawn {cmd}: {e}")
             return False
 
+    def _spawn_exec(self, cmd, env):
+        with open(os.devnull, "rb") as stdin, open(os.devnull, "wb") as output:
+            pid = os.posix_spawnp(cmd[0], cmd, env, setsid=True, file_actions=[
+                (os.POSIX_SPAWN_DUP2, stdin.fileno(), 0),
+                (os.POSIX_SPAWN_DUP2, output.fileno(), 1),
+                (os.POSIX_SPAWN_DUP2, output.fileno(), 2),
+            ])
+        self.children.append(pid)
+
     def _default_notify(self, summary: str, body: str) -> None:
         try:
-            subprocess.Popen(
-                [
-                    "notify-send",
-                    "-u",
-                    "critical",
-                    "-a",
-                    "GPS Watchdog",
-                    "-i",
-                    "dialog-error",
-                    summary,
-                    body,
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception:
+            self._spawn_exec(["notify-send", "-u", "critical", "-a", "GPS Watchdog",
+                              "-i", "dialog-error", summary, body], os.environ)
+        except OSError:
             pass
 
     def is_startup_locked(self) -> bool:
         """Check if run-gps.fish or gps-start-safe holds startup lock."""
+        if self.lifecycle is not None:
+            try:
+                with self.lifecycle.startup_lock():
+                    return False
+            except TimeoutError:
+                return True
         lock_file = self.runtime_dir / "startup.lock"
         if not lock_file.is_file():
             return False
@@ -275,10 +270,10 @@ class GpsWatchdog:
         shutdown_flag = self.runtime_dir / "watchdog-shutdown.flag"
         return shutdown_flag.is_file()
 
-    def tick(self, now: Optional[float] = None) -> Dict[str, Any]:
+    def tick(self, now: Optional[float] = None, allow_recovery: bool = True) -> Dict[str, Any]:
         """Perform one monitoring pass."""
         if now is None:
-            now = time.time()
+            now = time.monotonic()
 
         report: Dict[str, Any] = {
             "mode": self.mode,
@@ -311,6 +306,8 @@ class GpsWatchdog:
 
         # 3. Inspect components
         for key, comp in self.components.items():
+            if not self.running:
+                break
             comp.prune_restarts(now)
             current_pid = self.find_pid_fn(comp.pattern)
             status: Dict[str, Any] = {
@@ -346,15 +343,19 @@ class GpsWatchdog:
                         "WARN",
                         f"{comp.name} recovery suspended: circuit breaker tripped (3 restarts in 5m).",
                     )
-                elif len(comp.restarts) >= 3:
+                elif len(comp.restarts) >= 3 and allow_recovery and self.mode == "auto":
                     comp.circuit_broken = True
                     status["circuit_broken"] = True
                     status["action"] = "trip_circuit_breaker"
                     msg = f"{comp.name} exceeded 3 restarts within 5 minutes. Halting auto-recovery."
                     self.logger.log("CRITICAL", msg)
-                    self.notify_fn("GPS Watchdog Alert", msg)
+                    if self.lifecycle:
+                        self.lifecycle.recover(self.token, lambda: self.running,
+                                               lambda: self.notify_fn("GPS Watchdog Alert", msg))
+                    else:
+                        self.notify_fn("GPS Watchdog Alert", msg)
                 else:
-                    if self.mode == "auto":
+                    if self.mode == "auto" and allow_recovery:
                         # Compute backoff: 2s for attempt 1, 5s for attempt 2, 15s for attempt 3
                         attempt = len(comp.restarts) + 1
                         backoff = 2.0 if attempt == 1 else (5.0 if attempt == 2 else 15.0)
@@ -363,12 +364,27 @@ class GpsWatchdog:
                             f"Restarting {comp.name} in {backoff}s (attempt {attempt}/3)...",
                         )
                         self.sleep_fn(backoff)
-                        if self.spawn_fn(comp.restart_cmd):
+                        # Check the compositor before taking the lifecycle lock.
+                        def permitted():
+                            return (self.running and not self.is_shutdown() and not self.is_paused()
+                                    and self.find_pid_fn(comp.pattern) is None)
+
+                        result = None
+                        if self.running and self.check_session_fn():
+                            if self.lifecycle:
+                                result = self.lifecycle.recover(
+                                    self.token, permitted, lambda: self.spawn_fn(comp.restart_cmd))
+                            elif not self.is_startup_locked() and permitted():
+                                result = self.spawn_fn(comp.restart_cmd)
+                        if result is None:
+                            status["action"] = "recovery_cancelled"
+                        else:
                             comp.restarts.append(now)
                             status["restart_count"] = len(comp.restarts)
+                        if result:
                             status["action"] = "restarted"
                             self.logger.log("INFO", f"Successfully triggered restart for {comp.name}.")
-                        else:
+                        elif result is False:
                             status["action"] = "restart_failed"
                             self.logger.log("ERROR", f"Failed to restart {comp.name}.")
                     else:
@@ -383,187 +399,94 @@ class GpsWatchdog:
         return report
 
     def run(self, interval: float = 3.0) -> int:
-        # Check single-instance protection
-        if self.pid_file.is_file():
+        while self.running and (self.lifecycle is None or self.lifecycle.authorized(self.token)):
+            for pid in self.children[:]:
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    self.children.remove(pid)
             try:
-                with open(self.pid_file, "r") as f:
-                    old_pid = int(f.read().strip())
-                if old_pid > 0 and old_pid != os.getpid():
-                    try:
-                        os.kill(old_pid, 0)
-                        is_alive = True
-                    except PermissionError:
-                        is_alive = True
-                    except ProcessLookupError:
-                        is_alive = False
-
-                    if is_alive:
-                        self.logger.log("ERROR", f"Watchdog already running with PID {old_pid}. Exiting.")
-                        sys.stderr.write(f"GPS Watchdog already running with PID {old_pid}.\n")
-                        return 1
-            except (ValueError, OSError):
-                pass
-
-        try:
-            with open(self.pid_file, "w") as f:
-                f.write(str(os.getpid()))
-            with open(self.runtime_dir / "watchdog-mode", "w") as f:
-                f.write(self.mode)
-        except Exception as e:
-            self.logger.log("WARN", f"Could not write PID/mode file: {e}")
-
-        self.logger.log("INFO", f"GPS Watchdog starting in '{self.mode}' mode (PID {os.getpid()}, interval={interval}s).")
-        try:
-            while self.running:
-                try:
-                    rep = self.tick()
-                    if not rep.get("session_active", True):
-                        self.logger.log("INFO", "Graphical session terminated. Watchdog exiting cleanly.")
-                        break
-                    if rep.get("shutdown", False):
-                        self.logger.log("INFO", "Intentional GPS shutdown detected. Watchdog exiting cleanly.")
-                        break
-                    time.sleep(interval)
-                except (KeyboardInterrupt, SystemExit):
-                    self.logger.log("INFO", "GPS Watchdog stopped by signal.")
+                report = self.tick()
+                if not report["session_active"] or report["shutdown"]:
                     break
-                except Exception as e:
-                    self.logger.log("ERROR", f"Unexpected error in watchdog loop: {e}")
-                    time.sleep(interval)
-        finally:
-            try:
-                if self.pid_file.is_file():
-                    with open(self.pid_file, "r") as f:
-                        if f.read().strip() == str(os.getpid()):
-                            self.pid_file.unlink(missing_ok=True)
-                            (self.runtime_dir / "watchdog-mode").unlink(missing_ok=True)
-            except Exception:
-                pass
-            self.logger.log("INFO", "GPS Watchdog stopped cleanly.")
+            except Exception as exc:
+                self.logger.log("ERROR", f"Unexpected error in watchdog loop: {exc}")
+            self.sleep_fn(interval)
+        self.logger.log("INFO", "GPS Watchdog stopped cleanly.")
         return 0
 
-
-def get_configured_mode(config_dir: Optional[Path] = None) -> str:
-    """Determine configured watchdog mode from persistent user configuration.
-
-    Guarantees:
-    - Flag absent -> 'observe'
-    - Flag present and valid ('auto', '1', 'true', 'enabled', or empty) -> 'auto'
-    - Flag invalid, unreadable, or non-existent -> 'observe'
-    - Never defaults to 'auto'
-    """
-    cfg = config_dir or (Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "quickshell")
-    flag_file = cfg / "gps-watchdog-auto"
-    if not flag_file.is_file():
-        return "observe"
-    try:
-        content = flag_file.read_text(encoding="utf-8").strip().lower()
-        if content in ("", "auto", "1", "true", "enabled"):
-            return "auto"
-        return "observe"
-    except Exception:
-        return "observe"
+    def interruptible_sleep(self, seconds):
+        deadline = time.monotonic() + seconds
+        while self.running and (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(remaining, 0.1))
 
 
-def stop_watchdog(runtime_dir: Optional[Path] = None) -> int:
-    r_dir = runtime_dir or get_runtime_dir()
-    pid_file = r_dir / "watchdog.pid"
-    shutdown_flag = r_dir / "watchdog-shutdown.flag"
-    shutdown_flag.unlink(missing_ok=True)
-    (r_dir / "watchdog-mode").unlink(missing_ok=True)
-
-    if not pid_file.is_file():
-        print("GPS Watchdog is not running.")
-        return 0
-
-    try:
-        with open(pid_file, "r") as f:
-            pid = int(f.read().strip())
-    except Exception:
-        pid_file.unlink(missing_ok=True)
-        print("GPS Watchdog was not running (removed corrupt PID file).")
-        return 0
-
-    try:
-        proc_path = Path(f"/proc/{pid}")
-        if proc_path.stat().st_uid != os.getuid():
-            pid_file.unlink(missing_ok=True)
-            print(f"PID {pid} does not belong to current user (removed stale PID file).")
-            return 0
-        with open(proc_path / "cmdline", "rb") as f:
-            args = f.read().decode("utf-8", "ignore")
-        if "gps-watchdog" not in args:
-            pid_file.unlink(missing_ok=True)
-            print(f"PID {pid} is not GPS Watchdog (removed stale PID file).")
-            return 0
-    except (FileNotFoundError, ProcessLookupError):
-        pid_file.unlink(missing_ok=True)
-        print(f"GPS Watchdog was not running (removed stale PID file {pid}).")
-        return 0
-    except PermissionError:
-        print(f"Permission denied to inspect PID {pid}.", file=sys.stderr)
-        return 1
-
-    print(f"Stopping GPS Watchdog (PID {pid})...")
-    try:
-        os.kill(pid, signal.SIGTERM)
-        for _ in range(30):
-            time.sleep(0.1)
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-        else:
-            print(f"Warning: Watchdog (PID {pid}) did not exit within 3s.", file=sys.stderr)
-    except Exception as e:
-        print(f"Error signaling watchdog: {e}", file=sys.stderr)
-
-    pid_file.unlink(missing_ok=True)
-    print("GPS Watchdog stopped.")
-    return 0
+def get_configured_mode(config_dir=None):
+    return configured_mode(Path(config_dir) / "gps-watchdog-auto" if config_dir else auto_flag())
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="GPS Lightweight QuickShell Watchdog")
-    parser.add_argument(
-        "--mode",
-        choices=["observe", "auto"],
-        default=None,
-        help="Watchdog mode: 'observe' (passive logging) or 'auto' (automatic component recovery). Defaults to user configuration.",
-    )
-    parser.add_argument("--interval", type=float, default=3.0, help="Check interval in seconds")
-    parser.add_argument("--once", action="store_true", help="Perform a single status check and exit")
-    parser.add_argument("--status", action="store_true", help="Print current status JSON and exit")
-    parser.add_argument("--stop", action="store_true", help="Stop any running background GPS watchdog instance")
+def main():
+    parser = argparse.ArgumentParser(description="GPS QuickShell watchdog")
+    parser.add_argument("--mode", choices=("observe", "auto"))
+    parser.add_argument("--interval", type=float, default=3.0)
+    actions = parser.add_mutually_exclusive_group()
+    for action in ("start", "stop", "status", "once", "show-mode"):
+        actions.add_argument("--" + action, action="store_true")
+    actions.add_argument("--switch", choices=("observe", "auto"))
+    actions.add_argument("--worker", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not 0 < args.interval <= 3600:
+        parser.error("interval must be positive and at most 3600 seconds")
 
-    if args.stop:
-        return stop_watchdog()
+    try:
+        base, scope = runtime_paths()
+        lifecycle = Lifecycle(base, scope, __file__)
+        flag = auto_flag()
+        if args.stop:
+            lifecycle.stop()
+            print("GPS Watchdog stopped.")
+        elif args.switch:
+            state = lifecycle.switch(flag, args.switch)
+            if state["phase"] == "active":
+                print(f"GPS Watchdog running in {state['mode']} mode.")
+            else:
+                print(f"Configured mode: {args.switch}. Watchdog is stopped.")
+        elif args.status or args.once or args.show_mode:
+            with lifecycle.locked():
+                state = lifecycle.reconcile()
+                configured = state.get("preference") or configured_mode(flag)
+            mode = state.get("mode") if state["phase"] == "active" else None
+            if args.show_mode:
+                print(f"Configured mode: {configured}")
+                print(f"Running mode: {mode or state['phase'].replace('idle', 'stopped')}")
+            else:
+                watchdog = GpsWatchdog(mode=mode or "observe", runtime_dir=base)
+                watchdog.lifecycle = lifecycle
+                report = watchdog.tick(allow_recovery=False)
+                report.update(lifecycle=state["phase"], active_mode=mode, configured_mode=configured)
+                print(json.dumps(report, indent=2))
+        elif args.worker:
+            watchdog = GpsWatchdog(runtime_dir=base)
+            watchdog.lifecycle = lifecycle
+            watchdog.token = args.worker
+            watchdog.sleep_fn = watchdog.interruptible_sleep
 
-    configured_mode = args.mode if args.mode is not None else get_configured_mode()
+            def stop_running(_signal, _frame):
+                watchdog.running = False
 
-    active_mode = configured_mode
-    mode_file = get_runtime_dir() / "watchdog-mode"
-    if mode_file.is_file():
-        try:
-            active_mode = mode_file.read_text().strip() or configured_mode
-        except Exception:
-            pass
-
-    watchdog = GpsWatchdog(mode=active_mode)
-
-    if args.status or args.once:
-        res = watchdog.tick()
-        print(json.dumps(res, indent=2))
+            signal.signal(signal.SIGTERM, stop_running)
+            signal.signal(signal.SIGINT, stop_running)
+            state = lifecycle.activate(args.worker)
+            if state is None or not watchdog.running:
+                return 1
+            watchdog.mode = state["mode"]
+            watchdog.logger.log("INFO", f"GPS Watchdog active in {watchdog.mode} mode (PID {os.getpid()}).")
+            return watchdog.run(args.interval)
+        else:
+            state = lifecycle.start(flag, mode=args.mode, interval=args.interval)
+            print(f"GPS Watchdog started in {state['mode']} mode.")
         return 0
-
-    def sig_handler(sig, frame):
-        watchdog.running = False
-
-    signal.signal(signal.SIGINT, sig_handler)
-    signal.signal(signal.SIGTERM, sig_handler)
-
-    return watchdog.run(interval=args.interval)
+    except (LifecycleError, OSError, AttributeError) as exc:
+        print(f"GPS Watchdog: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -1,0 +1,97 @@
+# GPS watchdog Phase 2D
+
+**NOT READY — RECOMMEND SUPERVISION REDESIGN**
+
+Review base `05865fc` (`gps-bridge-v1`). Production code in the isolated candidate was reviewed as received. Phase 2D added this report and [fixture probes](../tests/probe_watchdog_phase2d.py).
+
+## Reason to stop
+
+Recovering the GPS shell releases the watchdog locks at QuickShell exec. The replacement shell then starts `EventsService`, which owns its device watcher through a stdout pipe and independently retries it after exit. The watcher uses one PID file in the shared XDG runtime. A watcher started in A requests TERM for its same-UID predecessor in B, with KILL as a fallback if B remains alive. If B's shell retries its watcher, the replacement can run in the opposite direction. The probe exercised the real watcher ownership and replacement functions against a live fixture PID. It intercepted TERM and observed the KILL fallback. [Recovery exec](../scripts/gps-watchdog#L215), [Shell composition](../shell.qml#L1180), [EventsService](../components/EventsService.qml#L81), [PID record and replacement](../scripts/gps-device-watcher#L153)
+
+Wallpaper restore and its event watcher also enter a shared process and runtime namespace outside the watchdog's authority. Island notification ownership belongs to a D-Bus bus. Normal Hyprland startup invokes Fish directly, and Island switching and watchdog recovery also bypass the optional notification preflight. Two sessions on one bus can each try to start the component that claims the same notification name. Fixing these paths requires agreement on the owner of each child process and shared service across the shell, helpers, Fish, and recovery. A common startup flock would serialize cooperating callers and still permit sequential cross-session termination and independent post-exec replacements. [Wallpaper player stop](../scripts/gps_wallpaper.py#L247), [Wallpaper watcher](../scripts/gps_wallpaper.py#L874), [Normal startup](../dots/hypr/hyprland.lua#L484), [Notification preflight](../scripts/gps-start-safe#L25), [Island notification server](../island/Island.qml#L1100)
+
+## Original blocker probes
+
+| Probe | Candidate result | After-fix result |
+| --- | --- | --- |
+| A holds the production Fish startup lock. B calls production Python recovery under a second compositor signature in the same runtime and UID. | The fixture recovery callback entered while A still held its lock. The lock device/inode pairs differed. A separate production Fish cleanup probe requested TERM for a shell fixture in B. | No repaired candidate. Cross-session exclusion and ownership remain unresolved. |
+| The production watchdog resolver uses an owned private runtime with a valid fixture socket. Compare existing owned `gps` children at `0700` and `0755`. | `0700` resolved. `0755` failed with `Unsafe watchdog runtime directory`. Fish still acquired the startup lock because that path resolves coordination separately. | No repaired candidate. The compatibility failure still reproduces. |
+
+The probes use relocated system roots, fixture socket inodes, and shell/process adapters. The Fish cleanup probe controls the candidate list and records signal intent. The startup lock transfer, Python recovery lock acquisition, and runtime resolution use the production implementations. A probe marked `ok` confirms the stated observation, including where that observation is a defect.
+
+## Ownership inventory
+
+This inventory covers startup, switching, recovery, and directly implicated helpers. The resource scope follows the process selector or storage path and can differ from the session that invoked the operation.
+
+| Operation | Intended owner | Actual scope and behavior |
+| --- | --- | --- |
+| Fish stops the main shell, `awww-daemon`, `mpvpaper`, old cliphist watchers, and GPS clipboard watchers | The invoking session's components | UID-wide regex selection with numeric TERM/KILL; no compositor or executable verification. [Fish cleanup](../scripts/run-gps.fish#L67) |
+| Fish stops the device watcher and removes its PID file | The shell's own watcher | Shared XDG runtime PID file and UID-wide substring scan. SIGKILL rechecks only UID. QML separately launches the stdout-bound watcher and retries it, using the same shared PID file. [Fish device cleanup](../scripts/run-gps.fish#L95), [Device watcher](../scripts/gps-device-watcher#L183) |
+| Fish stops the wallpaper watcher and restores wallpaper | The invoking Wayland display | Helpers search and signal across the UID. Player PID, IPC socket, and wallpaper watcher lock and PID are XDG-runtime-wide. The event watcher subscribes to a particular compositor and mutates that shared backend, as do independent CLI and wallpaper UI callers. Saved wallpaper and palette data are user-config-wide. [Wallpaper paths](../scripts/gps_wallpaper.py#L32), [Process discovery](../scripts/gps_wallpaper.py#L190), [Watcher stop/start](../scripts/gps_wallpaper.py#L586), [Restore](../scripts/gps_wallpaper.py#L1252) |
+| Fish checks and starts `awww-daemon` | The display used by the Wayland client | Unqualified system-wide basename lookup. The daemon and query use the caller's display. Wallpaper picker, cycle, and application paths can also start it independently. [Fish daemon startup](../scripts/run-gps.fish#L271), [Wallpaper helper](../scripts/set_wallpaper.py#L167) |
+| Fish checks and starts text and image clipboard watchers | The invoking Wayland display | Unqualified system-wide command-line lookup. Each watcher subscribes to its inherited display and sends entries to the user cliphist store. A watcher on another display can suppress its launch. [Clipboard startup](../scripts/run-gps.fish#L309), [Clip store](../scripts/gps-clip-store#L41) |
+| Fish checks and starts shell and Island | Session-specific QuickShell instances | Python discovery checks UID, exact executable/config invocation and the signature when supplied. Fish launch uses inherited Wayland and D-Bus context. Island claims the notification name per bus. [Fish UI startup](../scripts/run-gps.fish#L320), [Matcher](../scripts/gps_watchdog_lifecycle.py#L430) |
+| Island switch | Island on the invoking display | UID-wide Tide signal and Island presence checks, a user-wide backend file, and no startup lock. [Switch script](../scripts/switch-island.fish#L19) |
+| Safe-start notification and Caelestia checks | Existing notification ownership | D-Bus name lookup on the inherited bus and substring check of its owner's argv. Caelestia detection checks the UID. These are preflights, and the Fish, switch, and recovery entry points can bypass them. [Safe start](../scripts/gps-start-safe#L10) |
+| Fish checks Polkit and ActivityWatch helpers | Systemd user service or user-wide helper | Polkit detection scans commands across the UID and can start a user service or detached agent. ActivityWatch detection is unqualified and its service uses a localhost listener. [Polkit](../scripts/run-gps.fish#L212), [ActivityWatch](../scripts/run-gps.fish#L373) |
+| Watchdog checks, starts and stops the watchdog worker | One Hyprland session and one worker lifetime | Session record plus verified PID/start time, executable identity, token, invocation, signature and pidfd. Legacy watchdog checks and pause/shutdown flags still refer to shared base runtime files. The watchdog observes the device watcher with a UID-wide scan. [Worker identity](../scripts/gps_watchdog_lifecycle.py#L209), [Legacy check](../scripts/gps_watchdog_lifecycle.py#L253), [Observation](../scripts/gps-watchdog#L181) |
+| Watchdog recovers the GPS shell and Island | The active auto worker's session | Rechecks token, mode and process selection under the session locks. Direct exec starts the component; its QML and helpers can mutate UID- or bus-wide state after both locks close. [Recovery guard](../scripts/gps_watchdog_lifecycle.py#L418), [Exec](../scripts/gps-watchdog#L215) |
+| Bash preflight, Fish startup, recovery and watchdog startup-lock query | The current Hyprland session | One boot/UID/signature-derived lock inode under stable coordination storage. The watchdog class's legacy non-lifecycle path also reads a separate runtime `startup.lock`. [Resolver](../scripts/gps_watchdog_lifecycle.py#L29), [Fish lock transfer](../scripts/gps_watchdog_lifecycle.py#L474), [Startup query](../scripts/gps-watchdog#L241) |
+
+An inherited signature identifies the selected Hyprland instance. Full ownership also depends on the Wayland display and, for Island, the D-Bus bus. The candidate validates a Hyprland socket pathname and optionally matches a process signature, but does not establish that the inherited Wayland display refers to that compositor. A missing signature fails Fish startup, while the standalone process lookup loses its signature filter. A session-owned process must be identified through exact invocation and session context before signaling a pinned lifetime. UID matching is necessary to select candidates.
+
+## Lock hierarchy and crash behavior
+
+The existing canonical path is `/tmp/gps-watchdog-UID/watchdog-HASH/` for both `lifecycle.lock` and `startup.lock`, where the hash derives from boot ID and Hyprland signature. Fish and Python agree on the inode for the same session even when their XDG runtime roots differ. [Lock implementation](../scripts/gps_watchdog_lifecycle.py#L127), [Fixture controls](../tests/test_startup_concurrency.py#L107)
+
+1. Recovery takes `lifecycle.lock`, then tries `startup.lock` without waiting. A busy startup skips that recovery attempt.
+2. Fish holds only `startup.lock` and reads the atomically published generation without acquiring `lifecycle.lock`. The detached gate acquires the lifecycle lock in its own process. Children of Fish close the inherited startup descriptor. Bash's preflight acquires and immediately releases startup.
+3. Start, mode selection, stop and worker activation use the lifecycle lock. A verified worker exits without acquiring that lock, so stop's bounded pidfd wait does not create a reverse edge.
+
+The only nested edge is lifecycle → startup, and that edge uses a nonblocking try-lock. The observed order is acyclic. A flock releases when the last descriptor for its open file description closes, including when a holder dies without passing a reference to a child. The Fish fixture verifies that a spawned child lacks fd 9. A suspended holder still owns its lock until it exits or resumes and releases it. The existing Fish lock spans the whole startup pass, so promoting it to UID-wide could leave healthy sessions waiting on unrelated compositor and helper operations.
+
+Session-qualified ownership would fit the shell, clipboard subscriptions, and a watcher owned by a particular shell. Shared D-Bus names, user services and shared mutable storage need an explicit owning scope. Neither strategy can satisfy the acceptance tests by changing the existing startup lock alone. No new lock hierarchy was installed. The Fish re-entry guard also trusts an internal-looking environment variable and the existence of arbitrary fd 9. Its caller has no check that the descriptor is the canonical locked inode.
+
+## Runtime security policy
+
+- Resolve a stable private coordination directory with an owned `0700` mode and trusted ancestors. A root-owned sticky shared parent is a special case when the private entry is owned by the current UID. Inspect path components and keep validated directory descriptors for sensitive opens. Reject symlinks and ancestors that allow an unrelated writer to substitute a path.
+- An owned `gps` child under a validated private XDG runtime can legitimately be `0700` or `0755`. Leave existing helper files and directory modes intact. Keep coordination records and locks in dedicated private storage. Reject ownership mismatches, group/other write access to mutable state paths, inaccessible directories, and unsafe shared fallbacks.
+- Create and open lock files in the validated directory without following links. Require an owned private regular file with one link and compare its opened inode against the directory entry during acquisition. Retain the inode across restarts. Reopening a stale but valid unlocked inode is safe. Unlinking a held lock creates two independent authorities. Exclude lock files from ordinary runtime cleanup. An owner deliberately renaming its own held lock can split the current implementation, which the probe demonstrates.
+- Treat the status and stop identity lookup separately from compositor readiness. A session record can remain addressable with no live socket. Start and recovery still require live compositor context and fail closed on inconsistent identities.
+
+This policy describes the requirements for an acceptable resolver. The candidate still rejects `0755` and accepts an owned private root beneath a non-sticky world-writable ancestor. The ancestor's mode was tested inside a private fixture envelope. The lock code detects a changed inode before entering the locked body, but replacing a held inode allowed a second Fish startup in the fixture.
+
+## Additional review findings
+
+| Finding | Reproduction and invariant | Classification and smallest remedy |
+| --- | --- | --- |
+| Island switch bypasses startup | Stub QuickShell launched through production switch logic while same-session Fish held startup. The independent reviewer also recorded a TERM request for a B fixture in the production Tide-stop function. Mutations must use the same owner and validate session identity. | **Release blocker.** Route switching through the same startup/Island owner and use exact session and lifetime verification for signals. Enforce the same bus ownership rule at every Island entry point. |
+| Missing compositor socket blocks status and stop | Stop reached the idle fixture record with the socket present. Removing the socket caused both commands to fail before lifecycle lookup. Explicit error preserves the rule against reporting a successful unconfirmed stop, but violates control availability. | **Bounded defect.** Resolve the stable record for control commands, verify the worker when signaling, and report compositor unavailable separately. |
+| Crash during mode selection | A real fixture CLI died immediately after unlinking the auto flag. The session still had `preference=auto` at the advanced generation. A fresh production gate accepted an auto worker. The persisted disable and subsequent recovery authority disagree. | **Release blocker.** Establish one committed mode intent with explicit session and user-default semantics, or reconcile an interrupted update under the lifecycle lock before starting. |
+| Second gate skips abandoned pending token | Killed the first gate and its bound worker at a fixture barrier. The next gate returned success with the original request still pending. Advancing the test clock to expiry reconciled it to idle. This violates startup liveness while generation fences continue to hold. | **Bounded defect.** Wait for success or expiry within the gate deadline, then allow one reconcile/retry under the original generation and recheck both components. |
+
+## Verification matrix
+
+| Area | Observations |
+| --- | --- |
+| Worker commit and deadline | Late controller publication followed by controller death, exact monotonic expiry, timely offer acceptance, and worker crash on both sides of publication passed the fixture regression cases. No worker-side activation code was edited. |
+| Stop and generation | Manual start cancelled by stop, auto start cancelled by observe, stop revoking a published offer, fresh explicit start after stop, pidfd signaling, reused PID and mismatched invocation rejection, and stale token protection passed. |
+| Watchdog count and recovery | Same-session Fish/Python exclusion and lock release on process death, one accepted watchdog, stop during recovery backoff, serialization with recovery exec, and component-only recovery passed in fixtures. Cross-session exclusion and transitive component ownership failed. |
+| Scope and deduplication | Fish missing-signature rejection, exact fixture process discovery, and same-session duplicate gating passed. Complete cross-session desktop deduplication and recovery after a suspended session were unverified. The independent helpers described above violate the acceptance condition. |
+| Runtime | `0700`, same-session lock identity, concurrent initialization, symlink rejection, inaccessible runtime rejection, wrong-owner metadata rejection and unsafe lock-file rejection passed. `0755`, writable ancestors and held-lock replacement reproduced unresolved failures. Wrong-owner metadata was injected in the fixture. |
+| Startup timing | Detached gate and opt-in timing checks passed, including timing disabled by default. No compositor or rendering benchmark was executed. |
+| Mode and pending requests | Default observe, valid opt-in and stop fencing passed existing tests. The new crash probe reproduced unintended auto and the pending probe reproduced a missing watchdog after expiry. |
+
+The final run passed 139 selected behavioral tests. The separate 13 characterization probes reproduced the defects and passed their positive controls. Python compilation, Bash and Fish syntax checks, and whitespace checks for all 9 modified and 11 untracked files passed.
+
+The full repository runner includes installer tests and was excluded. An earlier ancillary run inadvertently invoked `installer.py --apply` with a temporary fixture home and `--skip-deps`. The fixture used isolated config, state and data paths. The first watchdog test invocation inherited the desktop signature, which caused three fixture identity errors. The final run removed session context and excluded the device-watcher dry-run after it failed with the D-Bus endpoint isolated. No real recovery command or live-session test was used to establish the findings.
+
+Run the characterization probes from the review worktree with `PYTHONDONTWRITEBYTECODE=1 python3 tests/probe_watchdog_phase2d.py`.
+
+## Worktree and complexity
+
+Tracked modifications already present at review start were `scripts/gps-ipc`, `scripts/gps-start-safe`, `scripts/gps-watchdog`, `scripts/run-gps.fish`, `tests/test_controlled_crash_recovery.py`, `tests/test_recovery_activation_gate.py`, `tests/test_session_lifecycle.py`, `tests/test_startup_concurrency.py` and `tests/test_watchdog.py`. Relative to the base these account for 456 insertions and 726 deletions.
+
+Existing untracked files were `docs/STARTUP-TIMING.md`, `docs/WATCHDOG-LIFECYCLE.md`, `scripts/gps-startup-timing.py`, `scripts/gps-watchdog-gate.py`, `scripts/gps_watchdog_lifecycle.py`, `tests/test_startup_timing.py`, `tests/test_watchdog_gate_regression.py`, `tests/test_watchdog_lifecycle_races.py` and `tests/watchdog_fixture.py`.
+
+Phase 2D added `docs/WATCHDOG-PHASE-2D.md` and `tests/probe_watchdog_phase2d.py`. The production lifecycle module is 511 lines, and the production worker 493 lines. The worker commit protocol gives the watchdog one verified activation authority. Actual desktop mutations also depend on the independent QML retry controller, wallpaper watcher singleton, shared device PID record, standalone Island switch, and persistent mode flag. Adding another lock cannot reconcile these authorities. Stop and mode availability after compositor loss, both original blockers, held lock replacement, interrupted mode changes, and abandoned gate requests remain open. The candidate is unsuitable for controlled desktop testing.

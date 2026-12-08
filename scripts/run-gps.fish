@@ -1,36 +1,28 @@
 #!/usr/bin/env fish
 # === Aetheric Shell: unified startup orchestrator ===
 
-# Advisory concurrency protection: serialize startup passes using flock
-set -l gps_runtime_root "$XDG_RUNTIME_DIR"
-if test -z "$gps_runtime_root" -o ! -d "$gps_runtime_root"
-    set gps_runtime_root "/tmp/gps-"(id -u)
+# Re-enter with the same startup lock used by watchdog recovery. The helper
+# transfers ownership to this Fish process and closes the fd for its children.
+set -l REPO_DIR (realpath (status dirname)/..)
+if not set -q _GPS_STARTUP_GENERATION; or not test -e "/proc/$fish_pid/fd/9"
+    exec python3 "$REPO_DIR/scripts/gps_watchdog_lifecycle.py" startup (status filename) $argv
 end
-set -l gps_lock_dir "$gps_runtime_root/gps"
-mkdir -p -m 0700 "$gps_lock_dir" 2>/dev/null; or true
-set -l gps_startup_lock "$gps_lock_dir/startup.lock"
+set -l watchdog_generation "$_GPS_STARTUP_GENERATION"
+set -e _GPS_STARTUP_GENERATION
 
-if not set -q _GPS_STARTUP_LOCKED
-    if command -v flock >/dev/null 2>&1
-        set -gx _GPS_STARTUP_LOCKED 1
-        flock -o -n "$gps_startup_lock" fish (status filename) $argv
-        set -l flock_rc $status
-        if test $flock_rc -eq 1
-            # Lock contention: another startup pass is already in progress
-            printf '[%s] GPS startup: another startup pass is in progress (lock held at %s). Skipping duplicate.\n' (date '+%Y-%m-%d %H:%M:%S') "$gps_startup_lock" >>"$HOME/.config/quickshell/startup.log" 2>/dev/null; or true
-            echo "GPS startup: another startup pass is in progress. Skipping duplicate." >&2
-            exit 0
-        end
-        exit $flock_rc
-    else
-        printf '[%s] WARN: flock not found; proceeding without startup concurrency lock\n' (date '+%Y-%m-%d %H:%M:%S') >>"$HOME/.config/quickshell/startup.log" 2>/dev/null; or true
+if not set -q GPS_STARTUP_RUN_ID
+    set -gx GPS_STARTUP_RUN_ID $fish_pid
+end
+function gps_timing --argument-names event
+    if test "$GPS_STARTUP_TRACE" = 1
+        timeout 0.2s python3 "$GPS_ROOT/scripts/gps-startup-timing.py" "$event" >/dev/null 2>&1; or true
     end
 end
 
-set -l REPO_DIR (realpath (status dirname)/..)
 
 set -gx LC_CTYPE C.UTF-8
 set -gx GPS_ROOT "$REPO_DIR"
+gps_timing startup_entry
 set -gx QML2_IMPORT_PATH "$REPO_DIR"
 set -gx QML_IMPORT_PATH "$REPO_DIR"
 set -g __done_enabled 0
@@ -193,6 +185,11 @@ while not hyprctl version >/dev/null 2>&1
     end
     sleep 0.05
 end
+if test $ready_tries -ge 200
+    gps_timing compositor_ipc_timeout
+else
+    gps_timing compositor_ipc_ready
+end
 if test $ready_tries -gt 0
     log "compositor ready after ~"(math "0.05 * $ready_tries")"s of waiting"
 end
@@ -209,6 +206,8 @@ end
 stop_pattern "wl-paste.*cliphist store" "stale cliphist watcher"
 stop_pattern "wl-paste.*gps-clip-store" "GPS clip store watcher"
 rm -f "$gps_shell_log" "$HOME/.config/quickshell/theme.log"
+
+gps_timing cleanup_complete
 
 # 1b. Start Polkit authentication agent once across the session.
 # Does not terminate on shell restart so elevation sessions are preserved.
@@ -299,8 +298,12 @@ else
     end
 end
 
+gps_timing wallpaper_restore_complete
+
 # 3. Extract the current wallpaper theme before launching UI surfaces.
 "$REPO_DIR/scripts/extract-theme.py" >"$HOME/.config/quickshell/theme.log" 2>&1; or true
+
+gps_timing theme_extraction_complete
 
 # 4. Start clipboard watchers using the GPS privacy-preserving clip-store wrapper.
 set -l clip_store "$REPO_DIR/scripts/gps-clip-store"
@@ -316,13 +319,14 @@ end
 # 5. Keep the GPS island untouched; start it only if absent. GPS Island
 #    is the sole top-center island and D-Bus notification owner.
 set -l gps_path "$REPO_DIR/island/IslandProduction.qml"
-set -l island_pid (pgrep -u (id -u) -f "quickshell.*IslandProduction\.qml" | head -1)
+set -l island_pid (python3 "$REPO_DIR/scripts/gps-watchdog-gate.py" --find-process "$gps_path")
 set -l island_label "GPS island"
 if test -z "$island_pid"
+    gps_timing island_launch
     nohup /usr/bin/quickshell --no-duplicate -d -p "$gps_path" >"$HOME/.config/quickshell/island.log" 2>&1 &
     disown
     for i in (seq 1 30)
-        set island_pid (pgrep -u (id -u) -f "quickshell.*IslandProduction\.qml" | head -1)
+        set island_pid (python3 "$REPO_DIR/scripts/gps-watchdog-gate.py" --find-process "$gps_path")
         if test -n "$island_pid"
             break
         end
@@ -342,11 +346,12 @@ else
 end
 
 # 6. Launch the QuickShell master shell.
-set -l shell_pid (pgrep -u (id -u) -f "quickshell.*shell\.qml" | head -1)
+set -l shell_pid (python3 "$REPO_DIR/scripts/gps-watchdog-gate.py" --find-process "$GPS_ROOT/shell.qml")
 if test -z "$shell_pid"
+    gps_timing shell_launch
     /usr/bin/quickshell --no-duplicate --daemonize --path "$GPS_ROOT/shell.qml"
     for i in (seq 1 40)
-        set shell_pid (pgrep -u (id -u) -f "quickshell.*shell\.qml" | head -1)
+        set shell_pid (python3 "$REPO_DIR/scripts/gps-watchdog-gate.py" --find-process "$GPS_ROOT/shell.qml")
         if test -n "$shell_pid"
             break
         end
@@ -372,50 +377,14 @@ if not pgrep -x awatcher >/dev/null 2>&1
     disown
 end
 
-# 8. Start external GPS watchdog in observation mode.
-# Starts only after Island and main shell are confirmed ready.
-# Explicitly uses --mode observe. Never blocks startup.
-if test -n "$island_pid" -a -n "$shell_pid" -a -d "/proc/$island_pid" -a -d "/proc/$shell_pid"
-    set -l watchdog_pid_file "$gps_lock_dir/watchdog.pid"
-    set -l watchdog_running 0
-    if test -f "$watchdog_pid_file"
-        set -l w_pid (cat "$watchdog_pid_file" 2>/dev/null | string trim)
-        if test -n "$w_pid" -a -d "/proc/$w_pid"
-            set -l w_uid (stat -c '%u' "/proc/$w_pid" 2>/dev/null)
-            if test "$w_uid" = (id -u)
-                set -l w_cmd (tr '\0' ' ' <"/proc/$w_pid/cmdline" 2>/dev/null)
-                if string match -q "*gps-watchdog*" "$w_cmd"
-                    set watchdog_running 1
-                    log "GPS watchdog already active (pid $w_pid) - not duplicating"
-                end
-            end
-        end
-    end
-    if test $watchdog_running -eq 0
-        set -l target_mode "observe"
-        set -l flag_file "$HOME/.config/quickshell/gps-watchdog-auto"
-        if test -f "$flag_file"
-            set -l flag_content (cat "$flag_file" 2>/dev/null | string trim | string lower)
-            if test $status -eq 0
-                if test -z "$flag_content" -o "$flag_content" = "auto" -o "$flag_content" = "1" -o "$flag_content" = "true" -o "$flag_content" = "enabled"
-                    set target_mode "auto"
-                else
-                    log "WARN: gps-watchdog-auto contains '$flag_content'; falling back to observe mode"
-                end
-            else
-                log "WARN: gps-watchdog-auto is unreadable; falling back to observe mode"
-            end
-        end
-        if test "$target_mode" = "auto"
-            setsid python3 "$REPO_DIR/scripts/gps-watchdog" --mode auto </dev/null >/dev/null 2>&1 &
-        else
-            setsid python3 "$REPO_DIR/scripts/gps-watchdog" --mode observe </dev/null >/dev/null 2>&1 &
-        end
-        disown
-        log "GPS watchdog launched in $target_mode mode"
-    end
+# The captured generation fences the detached gate even if it is scheduled late.
+# Process validation in the gate does not establish IPC or render readiness.
+if test -n "$watchdog_generation"
+    setsid python3 "$REPO_DIR/scripts/gps-watchdog-gate.py" "$REPO_DIR" "$watchdog_generation" </dev/null >/dev/null 2>&1 &
+    disown
 else
-    log "WARN: skipping watchdog startup; Island or main shell is not ready"
+    log "WARN: skipping watchdog startup; validated runtime context unavailable"
 end
 
+gps_timing startup_complete
 log "startup pass complete"

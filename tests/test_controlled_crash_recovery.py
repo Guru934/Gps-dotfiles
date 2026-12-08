@@ -12,18 +12,16 @@ Scenarios tested:
 - Scenario E: Intentional GPS shutdown -> Zero auto-recovery attempts, clean exit
 - Scenario F: Graphical session termination -> Watchdog stops and cleans up PID file
 - Scenario G: Duplicate watchdog launch -> Second instance rejected, exactly one supervisor active
-- Full CLI subprocess test: Real execution of scripts/gps-watchdog --mode auto in isolated env
+- CLI test: fixture watchdog uses production lifecycle logic
 """
 
 import os
 from pathlib import Path
 import stat
-import subprocess
 import tempfile
-import time
 import unittest
 
-ROOT = Path(__file__).resolve().parent.parent
+from watchdog_fixture import ROOT, WatchdogFixture
 
 # Import gps-watchdog dynamically
 import importlib.machinery
@@ -326,106 +324,13 @@ class ControlledCrashRecoveryTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse((self.runtime_dir / "watchdog.pid").exists())
 
-    # -------------------------------------------------------------------------
-    # Scenario G: Duplicate watchdog launch
-    # -------------------------------------------------------------------------
-    def test_scenario_g_duplicate_watchdog_launch_rejected(self):
-        """A second watchdog instance in the same runtime dir is rejected with exit code 1."""
-        pid_file = self.runtime_dir / "watchdog.pid"
-        # Simulate active first watchdog with current PID
-        pid_file.write_text(str(os.getpid()))
-
-        second_watchdog = gps_watchdog.GpsWatchdog(
-            mode="auto",
-            runtime_dir=self.runtime_dir,
-            logger=self.logger,
-        )
-
-        # When second instance attempts to run, it should fail
-        # To test cleanly, write an alive PID different from os.getpid() (e.g. init PID 1)
-        pid_file.write_text("1")
-        code = second_watchdog.run(interval=0.01)
-        self.assertEqual(code, 1, "Duplicate watchdog instance must exit with error 1")
-
-    # -------------------------------------------------------------------------
-    # End-to-End CLI Subprocess Test in Isolated Sandbox
-    # -------------------------------------------------------------------------
+class CrashRecoveryCliTests(WatchdogFixture):
     def test_e2e_cli_auto_mode_in_isolated_environment(self):
-        """Run scripts/gps-watchdog --mode auto as an actual CLI subprocess in isolated environment."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),  # runtime dir base
-            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
-            "PATH": f"{self.bin_dir}:{os.environ.get('PATH', '')}",
-        }
-
-        # 1. Start watchdog via CLI in background
-        proc = subprocess.Popen(
-            ["python3", str(ROOT / "scripts" / "gps-watchdog"), "--mode", "auto", "--interval", "0.2"],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-
-        try:
-            # Wait up to 2 seconds for watchdog.pid to be created
-            pid_file = self.runtime_dir / "watchdog.pid"
-            for _ in range(20):
-                if pid_file.is_file():
-                    break
-                time.sleep(0.1)
-
-            self.assertTrue(pid_file.is_file(), "CLI watchdog did not create watchdog.pid in isolated env")
-            recorded_pid = int(pid_file.read_text().strip())
-            self.assertEqual(recorded_pid, proc.pid)
-
-            # 2. Check --status via CLI
-            res_status = subprocess.run(
-                ["python3", str(ROOT / "scripts" / "gps-watchdog"), "--status"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            self.assertEqual(res_status.returncode, 0)
-            self.assertIn('"mode": "auto"', res_status.stdout)
-
-            # 3. Test duplicate launch rejection via CLI
-            res_dup = subprocess.run(
-                ["python3", str(ROOT / "scripts" / "gps-watchdog"), "--mode", "auto"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            self.assertEqual(res_dup.returncode, 1)
-            self.assertIn("already running", res_dup.stderr)
-
-            # 4. Stop watchdog cleanly via CLI --stop
-            res_stop = subprocess.run(
-                ["python3", str(ROOT / "scripts" / "gps-watchdog"), "--stop"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            self.assertEqual(res_stop.returncode, 0)
-            self.assertIn("stopped", res_stop.stdout)
-
-            proc.wait(timeout=3)
-            self.assertEqual(proc.returncode, 0)
-            self.assertFalse(pid_file.exists(), "watchdog.pid should be unlinked after clean stop")
-
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=2)
-            if proc.stdout:
-                proc.stdout.close()
-            if proc.stderr:
-                proc.stderr.close()
+        self.command("start", "auto")
+        self.assertIn('"active_mode": "auto"', self.command("status"))
+        self.command("start", "observe", expected=1)
+        self.command("stop")
+        self.assertIn('"lifecycle": "idle"', self.command("status"))
 
 
 if __name__ == "__main__":

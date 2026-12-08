@@ -46,7 +46,7 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertNotIn("my-rice/she", RUN_GPS)
         self.assertNotIn("my-rice/island", RUN_GPS)
         self.assertIn("quickshell.*shell\\.qml", RUN_GPS)
-        self.assertIn("quickshell.*IslandProduction\\.qml", RUN_GPS)
+        self.assertIn('--find-process "$gps_path"', RUN_GPS)
 
     def test_run_gps_diagnostic_logging_on_failure(self):
         """Ensures startup failure dumps recent log lines to startup.log."""
@@ -75,11 +75,10 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertIn("not duplicating", RUN_GPS)
 
     def test_run_gps_watchdog_autostart_and_deduplication(self):
-        """run-gps.fish starts watchdog in observe mode after Island and shell readiness, without duplicating."""
-        self.assertIn("watchdog.pid", RUN_GPS)
-        self.assertIn("gps-watchdog", RUN_GPS)
-        self.assertIn("--mode observe", RUN_GPS)
-        self.assertIn("not duplicating", RUN_GPS)
+        """Desktop startup passes its captured context to the detached gate."""
+        self.assertIn("gps_watchdog_lifecycle.py", RUN_GPS)
+        self.assertIn("gps-watchdog-gate.py", RUN_GPS)
+        self.assertIn('"$watchdog_generation"', RUN_GPS)
         self.assertIn("disown", RUN_GPS)
 
 

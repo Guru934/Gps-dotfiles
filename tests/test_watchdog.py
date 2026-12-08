@@ -13,10 +13,13 @@ Verifies:
 import os
 from pathlib import Path
 import tempfile
+import sys
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
+
+sys.path.insert(0, str(ROOT / "scripts"))
 
 # Import GpsWatchdog from script
 import importlib.machinery
@@ -79,6 +82,22 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(res["components"]["island"]["action"], "none")
         self.assertEqual(len(spawned), 1)
         self.assertIn("shell.qml", " ".join(spawned[0]))
+
+    def test_failed_exec_consumes_retry_budget(self):
+        backoffs = []
+        watchdog = gps_watchdog.GpsWatchdog(
+            mode="auto", runtime_dir=self.runtime_dir, logger=self.logger,
+            check_session_fn=lambda: True,
+            find_pid_fn=lambda pattern: None if "IslandProduction" in pattern else 1,
+            spawn_fn=lambda cmd: False, sleep_fn=backoffs.append,
+            notify_fn=lambda *args: None)
+        for attempt in range(3):
+            status = watchdog.tick(now=1000 + attempt)["components"]["island"]
+            self.assertEqual(status["action"], "restart_failed")
+            self.assertEqual(status["restart_count"], attempt + 1)
+        self.assertEqual(watchdog.tick(now=1004)["components"]["island"]["action"],
+                         "trip_circuit_breaker")
+        self.assertEqual(backoffs, [2, 5, 15])
 
     def test_circuit_breaker_trips_after_three_restarts(self):
         """Watchdog halts and notifies after 3 restarts in 5 minutes."""
@@ -207,35 +226,25 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(dw_status["action"], "observed_down")
         self.assertEqual(len(spawned), 0, "Device watcher must not be restarted by watchdog")
 
-    def test_single_instance_prevents_duplicate_runs(self):
-        """Watchdog fails to start if another instance is already running with an alive PID."""
-        pid_file = self.runtime_dir / "watchdog.pid"
-        # Write current process PID as the simulated running watchdog
-        pid_file.write_text(str(os.getpid()))
+    def test_status_does_not_recover_in_auto_mode(self):
+        spawned = []
+        w = gps_watchdog.GpsWatchdog(mode='auto', runtime_dir=self.runtime_dir,
+            logger=self.logger, check_session_fn=lambda: True,
+            find_pid_fn=lambda pattern: None, spawn_fn=lambda cmd: spawned.append(cmd) or True,
+            sleep_fn=lambda seconds: None)
+        # Observational inspection must report auto mode without starting recovery.
+        report = w.tick(now=1000, allow_recovery=False)
+        self.assertEqual(report['mode'], 'auto')
+        self.assertEqual(spawned, [])
 
-        watchdog = gps_watchdog.GpsWatchdog(
-            mode="observe",
-            runtime_dir=self.runtime_dir,
-            logger=self.logger,
-        )
-        # Calling run() with another PID active should return 1
-        # To test cleanly, write an alive PID different from os.getpid(), e.g. init PID 1
-        pid_file.write_text("1")
-        code = watchdog.run(interval=0.1)
-        self.assertEqual(code, 1)
-
-    def test_stop_watchdog_handles_missing_and_stale(self):
-        """stop_watchdog safely handles missing or dead PID files."""
-        # 1. Missing PID file
-        code = gps_watchdog.stop_watchdog(runtime_dir=self.runtime_dir)
-        self.assertEqual(code, 0)
-
-        # 2. Stale PID file (non-existent PID)
-        pid_file = self.runtime_dir / "watchdog.pid"
-        pid_file.write_text("99999999")
-        code = gps_watchdog.stop_watchdog(runtime_dir=self.runtime_dir)
-        self.assertEqual(code, 0)
-        self.assertFalse(pid_file.exists(), "Stale PID file should be removed")
+    def test_stop_during_backoff_prevents_recovery_spawn(self):
+        spawned = []
+        w = gps_watchdog.GpsWatchdog(mode='auto', runtime_dir=self.runtime_dir,
+            logger=self.logger, check_session_fn=lambda: True,
+            find_pid_fn=lambda pattern: None, spawn_fn=lambda cmd: spawned.append(cmd) or True)
+        w.sleep_fn = lambda seconds: setattr(w, 'running', False)
+        w.tick(now=1000)
+        self.assertEqual(spawned, [])
 
     def test_graphical_session_termination_exits_loop(self):
         """Watchdog run loop terminates cleanly (returns 0) when graphical session ends."""
@@ -266,22 +275,6 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(code, 0)
         pid_file = self.runtime_dir / "watchdog.pid"
         self.assertFalse(pid_file.exists())
-
-    def test_stop_watchdog_safe_against_unrelated_process(self):
-        """stop_watchdog refuses to signal a PID that is not gps-watchdog and removes stale PID file."""
-        pid_file = self.runtime_dir / "watchdog.pid"
-        # Use our own test runner process PID (which is running python unittest, not gps-watchdog)
-        pid_file.write_text(str(os.getpid()))
-
-        code = gps_watchdog.stop_watchdog(runtime_dir=self.runtime_dir)
-        self.assertEqual(code, 0)
-        self.assertFalse(pid_file.exists(), "PID file for non-watchdog process should be unlinked")
-
-    def test_stop_watchdog_idempotent(self):
-        """Multiple sequential calls to stop_watchdog succeed without error."""
-        self.assertEqual(gps_watchdog.stop_watchdog(runtime_dir=self.runtime_dir), 0)
-        self.assertEqual(gps_watchdog.stop_watchdog(runtime_dir=self.runtime_dir), 0)
-        self.assertEqual(gps_watchdog.stop_watchdog(runtime_dir=self.runtime_dir), 0)
 
 
 if __name__ == "__main__":

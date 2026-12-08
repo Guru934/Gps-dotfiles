@@ -284,100 +284,31 @@ case "$cmd" in
 
         if [[ -x "$REPO_DIR/scripts/gps-watchdog" ]]; then
             printf "Watchdog: "
-            if python3 "$REPO_DIR/scripts/gps-watchdog" --status >/dev/null 2>&1; then
-                echo "active (observation mode)"
-            else
-                echo "stopped"
-            fi
+            python3 "$REPO_DIR/scripts/gps-watchdog" --show-mode
         fi
         ;;
 
     watchdog)
         action="${1:-status}"
         shift || true
-        config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell"
-        flag_file="$config_dir/gps-watchdog-auto"
-
+        watchdog="$REPO_DIR/scripts/gps-watchdog"
         case "$action" in
-            status)
-                python3 "$REPO_DIR/scripts/gps-watchdog" --status
-                ;;
+            status) exec python3 "$watchdog" --status ;;
             start)
-                mode="${1:-}"
-                if [[ -z "$mode" ]]; then
-                    if [[ -f "$flag_file" ]]; then
-                        content=$(cat "$flag_file" 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
-                        case "$content" in
-                            ""|auto|1|true|enabled)
-                                mode="auto"
-                                ;;
-                            *)
-                                mode="observe"
-                                ;;
-                        esac
-                    else
-                        mode="observe"
-                    fi
+                if [[ $# -gt 0 ]]; then
+                    exec python3 "$watchdog" --start --mode "$@"
                 fi
-                if [[ "$mode" != "observe" && "$mode" != "auto" ]]; then
-                    echo "Invalid mode: $mode (must be 'observe' or 'auto')" >&2
-                    exit 1
-                fi
-                setsid -f python3 "$REPO_DIR/scripts/gps-watchdog" --mode "$mode" </dev/null >/dev/null 2>&1
-                echo "GPS Watchdog started in ${mode} mode."
+                exec python3 "$watchdog" --start
                 ;;
-            stop)
-                python3 "$REPO_DIR/scripts/gps-watchdog" --stop
-                ;;
+            stop) exec python3 "$watchdog" --stop ;;
             mode)
-                target="${1:-}"
-                if [[ -z "$target" ]]; then
-                    cfg_mode="observe"
-                    if [[ -f "$flag_file" ]]; then
-                        c=$(cat "$flag_file" 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
-                        case "$c" in
-                            ""|auto|1|true|enabled) cfg_mode="auto" ;;
-                        esac
-                    fi
-                    echo "Configured mode: $cfg_mode (flag file: $([[ -f "$flag_file" ]] && echo "present" || echo "absent"))"
-                    if python3 "$REPO_DIR/scripts/gps-watchdog" --once >/dev/null 2>&1; then
-                        r_dir="${XDG_RUNTIME_DIR:-/tmp/gps-$(id -u)}/gps"
-                        r_mode="observe"
-                        if [[ -f "$r_dir/watchdog-mode" ]]; then
-                            r_mode=$(cat "$r_dir/watchdog-mode" 2>/dev/null | tr -d '[:space:]')
-                        fi
-                        echo "Running mode: $r_mode"
-                    else
-                        echo "Running mode: stopped"
-                    fi
-                elif [[ "$target" == "auto" ]]; then
-                    mkdir -p "$config_dir"
-                    printf "auto\n" > "$flag_file"
-                    echo "GPS Watchdog: persistent automatic recovery enabled."
-                    if python3 "$REPO_DIR/scripts/gps-watchdog" --once >/dev/null 2>&1; then
-                        python3 "$REPO_DIR/scripts/gps-watchdog" --stop >/dev/null 2>&1 || true
-                        setsid -f python3 "$REPO_DIR/scripts/gps-watchdog" --mode auto </dev/null >/dev/null 2>&1
-                        echo "GPS Watchdog restarted in auto mode."
-                    fi
-                elif [[ "$target" == "observe" ]]; then
-                    rm -f "$flag_file"
-                    echo "GPS Watchdog: persistent observation mode enabled (auto recovery disabled)."
-                    if python3 "$REPO_DIR/scripts/gps-watchdog" --once >/dev/null 2>&1; then
-                        python3 "$REPO_DIR/scripts/gps-watchdog" --stop >/dev/null 2>&1 || true
-                        setsid -f python3 "$REPO_DIR/scripts/gps-watchdog" --mode observe </dev/null >/dev/null 2>&1
-                        echo "GPS Watchdog restarted in observe mode."
-                    fi
-                else
-                    echo "Usage: gps-ipc watchdog mode [observe|auto]" >&2
-                    exit 1
+                if [[ $# -gt 0 ]]; then
+                    exec python3 "$watchdog" --switch "$@"
                 fi
+                exec python3 "$watchdog" --show-mode
                 ;;
-            enable-auto)
-                exec "$REPO_DIR/scripts/gps-ipc" watchdog mode auto
-                ;;
-            disable-auto)
-                exec "$REPO_DIR/scripts/gps-ipc" watchdog mode observe
-                ;;
+            enable-auto) exec python3 "$watchdog" --switch auto ;;
+            disable-auto) exec python3 "$watchdog" --switch observe ;;
             *)
                 echo "Usage: gps-ipc watchdog <status|start|stop|mode|enable-auto|disable-auto> [args...]" >&2
                 exit 1

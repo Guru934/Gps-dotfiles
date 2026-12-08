@@ -5,19 +5,13 @@ set -euo pipefail
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Fast non-blocking check: if a GPS startup pass is already holding the lock,
-# skip duplicate execution cleanly instead of racing through D-Bus checks.
-LOCK_DIR="${XDG_RUNTIME_DIR:-/tmp}/gps"
-if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
-    LOCK_DIR="/tmp/gps-$(id -u)"
-fi
-STARTUP_LOCK="${LOCK_DIR}/startup.lock"
-
-if command -v flock >/dev/null 2>&1 && [ -f "$STARTUP_LOCK" ]; then
-    if ! flock -n "$STARTUP_LOCK" -c "true" 2>/dev/null; then
-        echo "GPS startup already in progress (startup lock held at $STARTUP_LOCK); skipping duplicate invocation." >&2
-        exit 0
-    fi
+# A preflight only. Fish acquires and holds the canonical lock before
+# undertaking a startup pass.
+if python3 "$SCRIPT_DIR/gps_watchdog_lifecycle.py" probe; then
+    :
+elif [ "$?" -eq 75 ]; then
+    echo "GPS startup already in progress; skipping duplicate invocation." >&2
+    exit 0
 fi
 
 if ! command -v gdbus >/dev/null 2>&1; then
@@ -74,6 +68,12 @@ for qs_pid in $(pgrep -u "$(id -u)" -x qs 2>/dev/null || true); do
         exit 2
     fi
 done
+
+# Opt-in only; do not include notification owner details in the timing record.
+if [[ "${GPS_STARTUP_TRACE:-}" == 1 ]]; then
+    export GPS_STARTUP_RUN_ID="${GPS_STARTUP_RUN_ID:-$$}"
+    timeout 0.2s python3 "$REPO_DIR/scripts/gps-startup-timing.py" notification_owner_validated >/dev/null 2>&1 || true
+fi
 
 export GPS_ROOT="${GPS_ROOT:-$REPO_DIR}"
 export QML2_IMPORT_PATH="$GPS_ROOT"

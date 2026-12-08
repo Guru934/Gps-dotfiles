@@ -14,11 +14,10 @@ Verifies:
 import os
 from pathlib import Path
 import stat
-import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parent.parent
+from watchdog_fixture import ROOT, WatchdogFixture
 
 # Import gps-watchdog module
 import importlib.machinery
@@ -89,116 +88,23 @@ class RecoveryActivationGateTests(unittest.TestCase):
         finally:
             self.flag_file.chmod(0o644)
 
-    # -------------------------------------------------------------------------
-    # CLI Tests via scripts/gps-ipc
-    # -------------------------------------------------------------------------
-    def test_gps_ipc_watchdog_mode_reporting(self):
-        """gps-ipc watchdog mode reports configured and running mode."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-        }
+class RecoveryActivationCliTests(WatchdogFixture):
+    def test_default_start_observes_and_ignores_legacy_mode_file(self):
+        (self.base / "watchdog-mode").write_text("auto")
+        self.command("start")
+        self.assertEqual(self.lifecycle.read()["mode"], "observe")
 
-        # 1. Flag absent -> configured observe
-        res = subprocess.run([str(GPS_IPC), "watchdog", "mode"], env=env, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0)
-        self.assertIn("Configured mode: observe", res.stdout)
-        self.assertIn("flag file: absent", res.stdout)
-
-        # 2. Flag present -> configured auto
-        self.flag_file.write_text("auto")
-        res2 = subprocess.run([str(GPS_IPC), "watchdog", "mode"], env=env, capture_output=True, text=True)
-        self.assertEqual(res2.returncode, 0)
-        self.assertIn("Configured mode: auto", res2.stdout)
-        self.assertIn("flag file: present", res2.stdout)
-
-    def test_gps_ipc_watchdog_enable_and_disable_lifecycle(self):
-        """gps-ipc watchdog mode auto/observe toggles flag and manages process."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
-        }
-
-        # 1. Enable auto mode
-        res_enable = subprocess.run([str(GPS_IPC), "watchdog", "mode", "auto"], env=env, capture_output=True, text=True)
-        self.assertEqual(res_enable.returncode, 0)
-        self.assertTrue(self.flag_file.is_file(), "Flag file should be created by mode auto")
-        self.assertIn("auto", self.flag_file.read_text())
-
-        # 2. Disable auto mode (rollback to observe)
-        res_disable = subprocess.run([str(GPS_IPC), "watchdog", "mode", "observe"], env=env, capture_output=True, text=True)
-        self.assertEqual(res_disable.returncode, 0)
-        self.assertFalse(self.flag_file.exists(), "Flag file should be removed by mode observe")
-
-        # 3. Test enable-auto alias
-        res_alias_en = subprocess.run([str(GPS_IPC), "watchdog", "enable-auto"], env=env, capture_output=True, text=True)
-        self.assertEqual(res_alias_en.returncode, 0)
-        self.assertTrue(self.flag_file.is_file())
-
-        # 4. Test disable-auto alias
-        res_alias_dis = subprocess.run([str(GPS_IPC), "watchdog", "disable-auto"], env=env, capture_output=True, text=True)
-        self.assertEqual(res_alias_dis.returncode, 0)
-        self.assertFalse(self.flag_file.exists())
-
-    def test_gps_ipc_watchdog_start_respects_flag_and_args(self):
-        """gps-ipc watchdog start uses observe by default and auto when flag is set."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
-        }
-
-        # Case 1: Flag absent -> start launches observe
-        res1 = subprocess.run([str(GPS_IPC), "watchdog", "start"], env=env, capture_output=True, text=True)
-        self.assertEqual(res1.returncode, 0)
-        self.assertIn("started in observe mode", res1.stdout)
-        subprocess.run([str(GPS_IPC), "watchdog", "stop"], env=env, capture_output=True)
-
-        # Case 2: Flag present -> start launches auto
-        self.flag_file.write_text("auto")
-        res2 = subprocess.run([str(GPS_IPC), "watchdog", "start"], env=env, capture_output=True, text=True)
-        self.assertEqual(res2.returncode, 0)
-        self.assertIn("started in auto mode", res2.stdout)
-        subprocess.run([str(GPS_IPC), "watchdog", "stop"], env=env, capture_output=True)
-
-    def test_rollback_procedure_completely_restores_observe_mode(self):
-        """Verify the exact rollback procedure returns supervisor to observe mode."""
-        env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_CONFIG_HOME": str(self.home_dir / ".config"),
-            "XDG_RUNTIME_DIR": str(self.runtime_dir.parent),
-            "XDG_CACHE_HOME": str(self.cache_dir.parent.parent),
-        }
-
-        # Step 1: Simulate active auto mode
-        subprocess.run([str(GPS_IPC), "watchdog", "mode", "auto"], env=env, capture_output=True)
-        self.assertTrue(self.flag_file.is_file())
-
-        # Step 2: Rollback execution
-        # 1. Stop watchdog
-        res_stop = subprocess.run([str(GPS_IPC), "watchdog", "stop"], env=env, capture_output=True, text=True)
-        self.assertEqual(res_stop.returncode, 0)
-
-        # 2. Disable auto flag
-        res_dis = subprocess.run([str(GPS_IPC), "watchdog", "mode", "observe"], env=env, capture_output=True, text=True)
-        self.assertEqual(res_dis.returncode, 0)
-        self.assertFalse(self.flag_file.exists())
-
-        # 3. Start in observe mode
-        res_start = subprocess.run([str(GPS_IPC), "watchdog", "start"], env=env, capture_output=True, text=True)
-        self.assertEqual(res_start.returncode, 0)
-        self.assertIn("started in observe mode", res_start.stdout)
-
-        # Cleanup
-        subprocess.run([str(GPS_IPC), "watchdog", "stop"], env=env, capture_output=True)
+    def test_persistent_auto_flag_controls_new_start(self):
+        self.command("enable-auto")
+        self.assertIn("Configured mode: auto", self.command("mode"))
+        self.assertIn("Running mode: stopped", self.command("mode"))
+        self.command("start")
+        self.assertEqual(self.lifecycle.read()["mode"], "auto")
+        self.command("disable-auto")
+        self.assertEqual(self.lifecycle.read()["mode"], "observe")
+        self.command("stop")
+        self.command("start")
+        self.assertEqual(self.lifecycle.read()["mode"], "observe")
 
 
 if __name__ == "__main__":
