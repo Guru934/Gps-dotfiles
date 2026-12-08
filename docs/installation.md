@@ -135,11 +135,11 @@ All user-space installation actions are driven by `./install.sh` (or `scripts/in
 
 ### Step 1: Clone Repository
 
-Clone GPS to your preferred location in user space (e.g. `~/Projects/my-rice-pk1`):
+Clone GPS to your preferred location in user space (e.g. `~/Projects/my-rice`):
 
 ```bash
-git clone https://github.com/your-username/my-rice-pk1.git ~/Projects/my-rice-pk1
-cd ~/Projects/my-rice-pk1
+git clone https://github.com/Guru934/Gps-dotfiles.git ~/Projects/my-rice
+cd ~/Projects/my-rice
 ```
 
 ### Step 2: Dry-Run Inspection (Default)
@@ -234,9 +234,9 @@ GPS idle and lock actions remain separate from this integration. Keep the existi
 
 ### Why Relocation Affects Symlinks
 
-The GPS installer deploys dotfiles using **absolute symlinks** (e.g. `~/.config/hypr/hyprland.lua -> /home/user/Projects/my-rice-pk1/dots/hypr/hyprland.lua`). Absolute symlinks guarantee deterministic resolution regardless of working directory or shell invocation.
+The GPS installer deploys dotfiles using **absolute symlinks** (e.g. `~/.config/hypr/gps/integration.lua -> /home/user/Projects/my-rice/dots/hypr/gps/integration.lua` and `~/.local/bin/gps-idle-suspend -> /home/user/Projects/my-rice/scripts/gps-idle-suspend`). Absolute symlinks guarantee deterministic resolution regardless of working directory or shell invocation.
 
-However, if you move, rename, or relocate the repository directory (e.g. from `~/Downloads/my-rice-pk1` to `~/Projects/my-rice-pk1`), the existing symlinks will break because their targets no longer exist.
+However, if you move, rename, or relocate the repository directory (e.g. from `~/Downloads/my-rice` to `~/Projects/my-rice`), the existing symlinks will break because their targets no longer exist.
 
 ### Verified Relocation Procedure
 
@@ -244,7 +244,7 @@ If you relocate or rename the repository, update your dotfiles cleanly in two st
 
 ```bash
 # 1. Navigate to the NEW repository directory
-cd /new/path/to/my-rice-pk1
+cd /new/path/to/my-rice
 
 # 2. Re-apply the installer
 ./install.sh --apply
@@ -346,8 +346,8 @@ Before deploying GPS to your primary desktop user account, you can evaluate the 
 
 3. **Clone GPS in the Test Account**:
    ```bash
-   git clone https://github.com/your-username/my-rice-pk1.git ~/my-rice-pk1
-   cd ~/my-rice-pk1
+   git clone https://github.com/Guru934/Gps-dotfiles.git ~/my-rice
+   cd ~/my-rice
    ```
 
 4. **Inspect Dependencies & Dry-Run**:
@@ -372,7 +372,7 @@ Before deploying GPS to your primary desktop user account, you can evaluate the 
 7. **Clean Up After Testing**:
    When finished testing, exit Hyprland, uninstall GPS, and remove the test account:
    ```bash
-   cd ~/my-rice-pk1
+   cd ~/my-rice
    ./install.sh --uninstall
    exit
    # From your administrative account:

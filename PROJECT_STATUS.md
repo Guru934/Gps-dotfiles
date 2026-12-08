@@ -1,8 +1,8 @@
 # GPS Desktop — Project Status
 
-**Current Milestone:** PK1 — GPS Packaging, Installation & Recovery (K4 Documentation)
-**Status:** Completed
-**Branch:** `feature/pk1-packaging`
+**Current Milestone:** Stable Desktop Checkpoint & Preservation Pause (2026-12-08)
+**Status:** Paused & Preserved — Verified Stable Desktop on `main`
+**Branch:** `main` (synced with `feat/pc-sprint-2`)
 **Hardware Baseline:** NVIDIA RTX 4050 Laptop GPU (6GB VRAM), 16GB RAM, 1920×1200 Display @ 1.5x scale (1280×800 logical)
 
 ## Phase Progress
@@ -62,7 +62,7 @@ Acceptance recorded on 2026-11-29.
 - **System cleanup verified.** The administrator removed the `auth sufficient /usr/lib/security/pam_howdy.so` rule from `/etc/pam.d/hyprlock` and the `auth sufficient pam_howdy.so` rule from both `/etc/pam.d/sddm` and `/etc/pam.d/sudo`. The cleanup script verified all three files. A subsequent read-only check matched all three expected checksums and confirmed that the active Howdy rules were gone. The timestamped backups are in `/etc/pam.d/.gps-howdy-backup-20261129T064350Z-yoLXLQ` on the verified host.
 - **Live password checks passed.** The owner confirmed that `sudo` prompted for a password and returned UID `0`, and that Hyprlock unlocked with the account password. The administrator recovery TTY was closed after testing.
 - **Live SDDM login pending.** The SDDM PAM file passed the read-only configuration check. Verify password login through SDDM at the next normal startup.
-- **Integration pending.** Commit `501ecfb` preserves the accepted rail on `feature/adaptive-rail`, after the repository Howdy cleanup. Startup qualification worktrees have local changes that overlap `scripts/gps-device-watcher`, `shell.qml`, and `components/LeftRail.qml`. Reconcile those changes in a separate integration worktree and verify watcher ownership, network state, and startup behavior before merging the combined feature.
+- **Integration completed.** `integration/phase3b4r1-adaptive-rail` (`957a697`) and `integration/phase3b4r1-adaptive-rail-r1` (`d5d50a2`) integrated the adaptive rail, Howdy removal, session ownership, and `mpvpaper` session scoping and were merged into `main`.
 
 ## Phase 3B.4R.1 Pre-Merge Correction (Post-`af5e97ac`)
 
@@ -164,3 +164,17 @@ temporary runtime directory. The full hermetic runner passed all 99 files.
   - Inspect `/proc/$HYPRIDLE_PID/environ` `PATH` and confirm `PATH="<extracted>" command -v gps-idle-suspend | xargs readlink -f` equals `<QUALIFIED_GPS_REPO>/scripts/gps-idle-suspend`, and that the active `hypridle` config contains `on-timeout = gps-idle-suspend` (`hypridle -c <active_cfg> -v`).
 - **Rollback:**
   - Re-apply from the previous checkout (`cd <PREVIOUS_GPS_REPO> && ./install.sh --apply`, or `./install.sh --uninstall` if not previously installed, or remove/repoint scoped `~/.local/bin/gps-idle-suspend` and `~/.local/bin/gps-idle`), then restart `gps-idle` (`~/.local/bin/gps-idle stop && ~/.local/bin/gps-idle start`).
+
+---
+
+## Development Pause & Preservation Inventory (2026-12-08)
+
+GPS Desktop development is temporarily paused to explore other Hyprland dotfiles. All verified stable changes and pending/experimental work are preserved cleanly:
+
+- **Verified Stable Desktop (`main`, synced with `feat/pc-sprint-2`):**
+  - Includes Phase 3B.4R.1 qualification baseline + adaptive left rail + password PAM (`d5d50a2`), `maya-phone` assistant gating (`8a197fd`), Sprint 1R.2 toolbox detach & headless wallpaper guard (`0ac7c7c`), Maya Sprint 2R approval floor (`ad52c6c`), Keep PC Awake & Hypridle `PATH` resolution (`5228410`), and static performance audit (`docs/PERFORMANCE-AUDIT.md`).
+  - Active live desktop checkout `/home/guru/Projects/my-rice` and `~/.local/bin/gps-*` symlinks remain intact and undisturbed.
+- **Pending & Experimental Branches (preserved remotely, NOT merged into `main`):**
+  - `feat/tapasya-progress-pill` (`05483d2`): Read-only Tapasya study progress pill & detail popup (`TapasyaStatus.qml`, `TapasyaPill.qml`, `TapasyaPopup.qml`, `LeftRail.qml`, `settings.qml`). Offline/isolated QML, Node logic, and Python tests passed; awaiting live desktop activation when resuming GPS Desktop work.
+  - `wip/phase3b5r-clipboard-text` (`cb86961`): Unmerged Phase 3B.5R clipboard text/privacy/C-watcher candidate (`scripts/gps-clip-watch.c`, `gps-clipboard`, `gps-clip-privacy`, `gps-clip-store`) and supervision fixtures.
+  - `wip/watchdog-phase2d-review` (`a5481af`): Phase 2D watchdog lifecycle review & startup timing probes (`docs/WATCHDOG-PHASE-2D.md` — marked `NOT READY — RECOMMEND SUPERVISION REDESIGN`).

@@ -9,6 +9,7 @@
 - 📖 **[Installation, Packaging & Recovery Manual](docs/installation.md)**: Complete guide covering prerequisites, dry-run, atomic transactions, recovery, relocation, and troubleshooting.
 - 📦 **[Package & Dependency Manifests](packages/README.md)**: Detailed dependency breakdown (`required.txt`, `optional.txt`, `aur.txt`) and `gps-deps` CLI reference.
 - 🎨 **[Design System Specification](docs/design-system.md)**: Tokens, component styling, and visual rules.
+- 📊 **[Project Status](PROJECT_STATUS.md)** & **[Performance Audit](docs/PERFORMANCE-AUDIT.md)**: Current checkpoint status, branch inventory, and static topology audit.
 
 ---
 
@@ -75,8 +76,8 @@ For complete documentation, see the [Installation, Packaging & Recovery Manual](
 ### Step 1: Clone Repository
 
 ```bash
-git clone https://github.com/your-username/my-rice-pk1.git ~/Projects/my-rice-pk1
-cd ~/Projects/my-rice-pk1
+git clone https://github.com/Guru934/Gps-dotfiles.git ~/Projects/my-rice
+cd ~/Projects/my-rice
 ```
 
 ### Step 2: Inspect Dependencies (Read-Only)
@@ -137,7 +138,7 @@ User state files (`rice-settings.json`, `settings.ini`, `gps-theme.json`, logs) 
 If you move or rename the repository, dotfile symlinks become broken because they use absolute paths. To update all symlinks cleanly, simply re-run:
 
 ```bash
-cd /new/path/to/my-rice-pk1
+cd /new/path/to/my-rice
 ./install.sh --apply
 ```
 
@@ -302,7 +303,7 @@ The GPS installer (`./install.sh` or `scripts/installer.py`) manages user-space 
 ## 5. Directory & File Organization
 
 ```
-my-rice-pk1/
+my-rice/
 ├── shell.qml # Master QuickShell orchestrator, hub API, IPC handlers, edge sensor
 ├── settings.qml # Standalone Settings Hub app (own QuickShell instance; Super+comma)
 ├── install.sh # Safe, idempotent user-space installer entrypoint
@@ -326,6 +327,10 @@ my-rice-pk1/
     ├── gps-deps # Read-only dependency inspector with pacman/paru guidance
     ├── run-gps.fish # Master startup & restart orchestrator
     ├── gps-ipc # Unified IPC CLI for shell, island, settings, pet, and rail
+    ├── gps-idle / gps-idle-suspend # Hypridle controller (prepends scripts/ to PATH) and Maya-lease-aware battery idle suspend guard
+    ├── gps-toolbox / gps-doctor # Whitelist-driven action bridge RPC and health diagnostics
+    ├── gps-device-watcher / gps-watchdog # Event watcher and session-scoped watchdog observer
+    ├── gps_wallpaper.py # Live/static wallpaper manager with session-scoped mpvpaper tracking
     ├── ai-chat.py # Loopback-only Ollama bridge (NDJSON streaming, no persistence)
     ├── setup-lockscreen.sh # Root helper: install hyprlock and configure its password PAM stack
     ├── lock-info.sh # Real-value provider for every dynamic hyprlock label
@@ -382,11 +387,12 @@ The GPS desktop provides a hardened, whitelist-driven RPC and introspection laye
 - **Desktop Introspection (`gps-toolbox status --json`)**: Conversational JSON state aggregating workspaces, active application class, DND mode, focus session remaining time, volume, brightness, wallpaper, screen recording, and phone device connectivity.
 - **Action Catalog (`gps-toolbox describe --json`)**: Action discovery API exposing action IDs, display titles, risk levels (`safe`, `medium`, `destructive`), parameter regex schemas, and security flags (`assistant_allowed`, `ui_only`).
 - **Action Execution (`gps-toolbox action run <id>`)**:
-  - Requires `assistant_allowed: true` for `--source assistant`. Power actions (`suspend`, `reboot`, `shutdown`) are permanently blocked from the assistant.
-  - Medium-risk actions (`lock_screen`, `record`, `scrcpy_launch`) require spoken voice confirmation (`--confirmed`).
+  - Requires `assistant_allowed: true` (and validated remote catalog metadata) for `--source assistant` and `--source maya-phone`. Power actions (`suspend`, `reboot`, `shutdown`) are permanently blocked from remote sources.
+  - Medium-risk actions (`lock_screen`, `record`, `scrcpy_launch`) and Maya phone approval-floor actions (`risk_level: 2` or sensitive IDs) require explicit confirmation (`--confirmed`).
   - Session taint enforcement: when `--tainted` is passed, non-UI actions are rejected (dual-layer defense-in-depth).
   - Parameter validation: values must match the action's regex `param_schema`.
-  - All actions are logged to `~/.config/quickshell/history.jsonl` with full caller attribution (`source: "assistant"` or `"manual"`).
+  - All actions are logged to `~/.config/quickshell/history.jsonl` with full caller attribution (`source: "assistant"`, `"maya-phone"`, or `"manual"`).
+- **Keep-Awake Lease (`gps-idle-suspend`)**: When triggered on battery idle, checks a shared `flock` guard against `$XDG_RUNTIME_DIR/maya-keep-awake.lock` so active Maya Bridge keep-awake leases safely defer battery idle suspend without modifying manual suspend or locking.
 - **Diagnostics (`gps-doctor --json`)**: Audits the bridge health, verifying repository resolution, whitelist integrity, and status/describe functional readiness.
 
 ---
@@ -401,4 +407,5 @@ The GPS desktop provides a hardened, whitelist-driven RPC and introspection laye
 - **Startup & keybinds (verified live 2026-10-18, second pass)**: root cause of "nothing appears after reboot" — the startup `exec_cmd` ran before the Wayland socket accepted clients; fixed by deferring to `hl.on("hyprland.start", …)` plus a compositor-ready wait and per-step logging in `run-gps.fish`. Verified: two scripted runs brought up exactly one shell / island / awatcher, island and settings untouched, wallpaper re-applied. Added `Super + L` (hyprlock) and `Super + V` (island clipboard toggle, verified live), moved floating to `Super + Shift + V`; full reference in `keybind.txt`.
 - Known limitations (honest unavailable states by design, not bugs): the system package install + PAM write is a `sudo scripts/setup-lockscreen.sh` human step; Night Warmth has no `hyprsunset`; End Wine reports none running; VRAM shows `—` when the GPU probe has no data. The rail's *Suspend* acts immediately while Log Out / Reboot / Shut Down are confirm-gated; the dashboard TOOLS suspend/shut-down are confirm-gated. `WorkspaceIndicator.qml` references an undeclared `hub.isHorizontal` — the expression is silently falsy (vertical layout), left as-is. The `popup powerProfiles` IPC getter returns empty until the battery popup has been opened once per shell instance (the profile probe starts on open — by design).
 - **Current lockscreen acceptance.** Live Hyprlock password unlock and sudo password authentication passed after Howdy cleanup. The live SDDM password login check is pending until the next normal startup. The isolated PAM checks covered rejection of an incorrect password. The live wrong-password retry prompt was outside this acceptance check. [Current project status](PROJECT_STATUS.md#gps-left-rail-and-password-based-locking)
+- **Desktop Checkpoint (2026-12-08):** Development paused cleanly at a verified stable checkpoint (`main` synced through Phase 3B.4R.1 session isolation, adaptive left rail + password PAM, Sprint 1R.2 toolbox detach/headless wallpaper guard, Maya Sprint 2R approval floor, and Keep PC Awake / Hypridle `PATH` fix). Pending/experimental work (`feat/tapasya-progress-pill`, `wip/phase3b5r-clipboard-text`, `wip/watchdog-phase2d-review`) is preserved on separate remote branches without merging into `main`. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 - **AI panel manual verification.** Click the rail brain button and type directly. The IPC paths were already verified.
